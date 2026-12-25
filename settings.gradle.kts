@@ -24,3 +24,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "CarPlay4BydMax"
 include(":shared")
+include(":app")
