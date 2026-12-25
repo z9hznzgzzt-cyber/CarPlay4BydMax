@@ -3,10 +3,14 @@ package com.bydmax.carplay.ipc
 import android.os.Bundle
 import com.bydmax.carplay.byd.BydClusterRoute
 import com.bydmax.carplay.byd.BydGenerationProfile
+import com.bydmax.carplay.session.AppThemeMode
+import com.bydmax.carplay.session.CarPlaySettings
+import com.bydmax.carplay.session.ClusterProjectionShape
 import com.bydmax.carplay.session.ClusterTargetSpec
 import com.bydmax.carplay.session.HealthWarning
 import com.bydmax.carplay.session.NowPlayingSnapshot
 import com.bydmax.carplay.session.SessionSnapshot
+import com.bydmax.carplay.session.TransportMode
 import com.bydmax.carplay.session.TurnSnapshot
 
 /**
@@ -82,6 +86,31 @@ object BridgeContractV1 {
     const val KEY_WARNING_CODE = "code"
     const val KEY_WARNING_MESSAGE = "message"
     const val KEY_WARNING_TIMESTAMP_MS = "timestamp_ms"
+
+    // Config bundle keys (getConfig / applyConfig)
+    const val KEY_CFG_INITIAL_SETUP_COMPLETED = "initial_setup_completed"
+    const val KEY_CFG_TRANSPORT_MODE = "transport_mode"
+    const val KEY_CFG_HOTSPOT_SSID = "hotspot_ssid"
+    const val KEY_CFG_HOTSPOT_PASSPHRASE = "hotspot_passphrase"
+    const val KEY_CFG_HOTSPOT_INTERFACE = "hotspot_interface"
+    const val KEY_CFG_SAME_LAN_HOST = "same_lan_host"
+    const val KEY_CFG_TARGET_BT_MAC = "target_bt_mac"
+    const val KEY_CFG_TARGET_BT_NAME = "target_bt_name"
+    const val KEY_CFG_ASK_WHICH_DEVICE = "ask_which_device"
+    const val KEY_CFG_THEME_MODE = "theme_mode"
+    const val KEY_CFG_AUTO_START = "auto_start"
+    const val KEY_CFG_DISPLAY_SCALE = "display_scale_percent"
+    const val KEY_CFG_DISPLAY_FPS = "display_fps"
+    const val KEY_CFG_WIDTH_MM = "display_width_physical_mm"
+    const val KEY_CFG_WEAK_DEVICE = "weak_device_mode"
+    const val KEY_CFG_AUDIO_FOCUS = "audio_focus_enabled"
+    const val KEY_CFG_BUFFERED_AUDIO = "buffered_audio_enabled"
+    const val KEY_CFG_MIC_ENABLED = "microphone_enabled"
+    const val KEY_CFG_MIC_OPUS = "microphone_opus_enabled"
+    const val KEY_CFG_SUSPEND_BT = "suspend_car_bt"
+    const val KEY_CFG_CLUSTER_SHAPE = "cluster_projection_shape"
+    const val KEY_CFG_CLUSTER_ROUTE = "selected_cluster_route"
+    const val KEY_CFG_WHEEL_CALLS = "steering_wheel_calls_enabled"
 
     /** Drops/bounds artwork exceeding [MAX_ARTWORK_BYTES] to protect Binder transaction buffer. */
     fun sanitizeArtwork(bytes: ByteArray?): Pair<ByteArray?, Boolean> {
@@ -180,6 +209,73 @@ object BridgeContractV1 {
         )
     }
 
+    fun configToMap(settings: CarPlaySettings): Map<String, Any?> = mapOf(
+        KEY_CFG_INITIAL_SETUP_COMPLETED to settings.initialSetupCompleted,
+        KEY_CFG_TRANSPORT_MODE to settings.transportMode.name,
+        KEY_CFG_HOTSPOT_SSID to settings.hotspotSsid,
+        KEY_CFG_HOTSPOT_PASSPHRASE to settings.hotspotPassphrase,
+        KEY_CFG_HOTSPOT_INTERFACE to settings.hotspotInterface,
+        KEY_CFG_SAME_LAN_HOST to settings.sameLanHost,
+        KEY_CFG_TARGET_BT_MAC to settings.targetBtMac,
+        KEY_CFG_TARGET_BT_NAME to settings.targetBtName,
+        KEY_CFG_ASK_WHICH_DEVICE to settings.askWhichDevice,
+        KEY_CFG_THEME_MODE to settings.themeMode.name,
+        KEY_CFG_AUTO_START to settings.autoStart,
+        KEY_CFG_DISPLAY_SCALE to settings.displayScalePercent,
+        KEY_CFG_DISPLAY_FPS to settings.displayFps,
+        KEY_CFG_WIDTH_MM to settings.displayWidthPhysicalMm,
+        KEY_CFG_WEAK_DEVICE to settings.weakDeviceMode,
+        KEY_CFG_AUDIO_FOCUS to settings.audioFocusEnabled,
+        KEY_CFG_BUFFERED_AUDIO to settings.mainBufferedAudioEnabled,
+        KEY_CFG_MIC_ENABLED to settings.microphoneEnabled,
+        KEY_CFG_MIC_OPUS to settings.microphoneOpusEnabled,
+        KEY_CFG_SUSPEND_BT to settings.suspendCarBluetooth,
+        KEY_CFG_CLUSTER_SHAPE to settings.clusterProjectionShape.key,
+        KEY_CFG_CLUSTER_ROUTE to settings.selectedClusterRoute.name,
+        KEY_CFG_WHEEL_CALLS to settings.steeringWheelCallsEnabled,
+    )
+
+    fun parseConfig(map: Map<String, Any?>, base: CarPlaySettings = CarPlaySettings()): CarPlaySettings {
+        val transportRaw = map[KEY_CFG_TRANSPORT_MODE] as? String
+        val transport = TransportMode.fromName(transportRaw) ?: base.transportMode
+        val shapeRaw = map[KEY_CFG_CLUSTER_SHAPE] as? String
+        val shape = ClusterProjectionShape.entries.firstOrNull {
+            it.key.equals(shapeRaw, ignoreCase = true) || it.name.equals(shapeRaw, ignoreCase = true)
+        } ?: base.clusterProjectionShape
+        val routeRaw = map[KEY_CFG_CLUSTER_ROUTE] as? String
+        val route = BydClusterRoute.entries.firstOrNull { it.name == routeRaw } ?: base.selectedClusterRoute
+        val themeRaw = map[KEY_CFG_THEME_MODE] as? String
+        val theme = if (themeRaw != null) AppThemeMode.fromKey(themeRaw) else base.themeMode
+        return base.copy(
+            initialSetupCompleted = (map[KEY_CFG_INITIAL_SETUP_COMPLETED] as? Boolean) ?: base.initialSetupCompleted,
+            transportMode = transport,
+            hotspotSsid = (map[KEY_CFG_HOTSPOT_SSID] as? String) ?: base.hotspotSsid,
+            hotspotPassphrase = (map[KEY_CFG_HOTSPOT_PASSPHRASE] as? String) ?: base.hotspotPassphrase,
+            hotspotInterface = (map[KEY_CFG_HOTSPOT_INTERFACE] as? String) ?: base.hotspotInterface,
+            sameLanHost = (map[KEY_CFG_SAME_LAN_HOST] as? String) ?: base.sameLanHost,
+            targetBtMac = (map[KEY_CFG_TARGET_BT_MAC] as? String) ?: base.targetBtMac,
+            targetBtName = (map[KEY_CFG_TARGET_BT_NAME] as? String) ?: base.targetBtName,
+            askWhichDevice = (map[KEY_CFG_ASK_WHICH_DEVICE] as? Boolean) ?: base.askWhichDevice,
+            themeMode = theme,
+            autoStart = (map[KEY_CFG_AUTO_START] as? Boolean) ?: base.autoStart,
+            displayScalePercent = ((map[KEY_CFG_DISPLAY_SCALE] as? Number)?.toInt() ?: base.displayScalePercent)
+                .coerceIn(50, 160),
+            displayFps = ((map[KEY_CFG_DISPLAY_FPS] as? Number)?.toInt() ?: base.displayFps)
+                .let { if (it <= 30) 30 else 60 },
+            displayWidthPhysicalMm = ((map[KEY_CFG_WIDTH_MM] as? Number)?.toInt() ?: base.displayWidthPhysicalMm)
+                .coerceIn(100, 500),
+            weakDeviceMode = (map[KEY_CFG_WEAK_DEVICE] as? Boolean) ?: base.weakDeviceMode,
+            audioFocusEnabled = (map[KEY_CFG_AUDIO_FOCUS] as? Boolean) ?: base.audioFocusEnabled,
+            mainBufferedAudioEnabled = (map[KEY_CFG_BUFFERED_AUDIO] as? Boolean) ?: base.mainBufferedAudioEnabled,
+            microphoneEnabled = (map[KEY_CFG_MIC_ENABLED] as? Boolean) ?: base.microphoneEnabled,
+            microphoneOpusEnabled = (map[KEY_CFG_MIC_OPUS] as? Boolean) ?: base.microphoneOpusEnabled,
+            suspendCarBluetooth = (map[KEY_CFG_SUSPEND_BT] as? Boolean) ?: base.suspendCarBluetooth,
+            clusterProjectionShape = shape,
+            selectedClusterRoute = route,
+            steeringWheelCallsEnabled = (map[KEY_CFG_WHEEL_CALLS] as? Boolean) ?: base.steeringWheelCallsEnabled,
+        )
+    }
+
     // Android Bundle adapters
     fun capabilitiesBundle(profile: BydGenerationProfile): Bundle = mapToBundle(capabilitiesToMap(profile))
     fun sessionBundle(snapshot: SessionSnapshot): Bundle = mapToBundle(sessionToMap(snapshot))
@@ -187,6 +283,17 @@ object BridgeContractV1 {
     fun nowPlayingBundle(snapshot: NowPlayingSnapshot): Bundle = mapToBundle(nowPlayingToMap(snapshot))
     fun warningBundle(warning: HealthWarning): Bundle = mapToBundle(warningToMap(warning))
     fun clusterTargetBundle(spec: ClusterTargetSpec): Bundle = mapToBundle(clusterTargetToMap(spec))
+    fun configBundle(settings: CarPlaySettings): Bundle = mapToBundle(configToMap(settings))
+
+    fun parseConfig(bundle: Bundle?, base: CarPlaySettings = CarPlaySettings()): CarPlaySettings {
+        if (bundle == null) return base
+        val map = mutableMapOf<String, Any?>()
+        for (key in bundle.keySet()) {
+            @Suppress("DEPRECATION")
+            map[key] = bundle.get(key)
+        }
+        return parseConfig(map, base)
+    }
 
     fun parseClusterTarget(bundle: Bundle?): ClusterTargetSpec {
         if (bundle == null) return ClusterTargetSpec()

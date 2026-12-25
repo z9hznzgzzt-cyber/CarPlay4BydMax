@@ -3,6 +3,9 @@ package com.bydmax.carplay.ipc
 import com.bydmax.carplay.byd.BydClusterRoute
 import com.bydmax.carplay.byd.BydGeneration
 import com.bydmax.carplay.byd.BydGenerationProfile
+import com.bydmax.carplay.session.AppThemeMode
+import com.bydmax.carplay.session.CarPlaySettings
+import com.bydmax.carplay.session.ClusterProjectionShape
 import com.bydmax.carplay.session.ClusterTargetSpec
 import com.bydmax.carplay.session.HealthWarning
 import com.bydmax.carplay.session.HealthWarningCode
@@ -144,5 +147,56 @@ class CarPlayBridgeContractTest {
         assertFalse(CallerSignatureVerifier.hasMatchingDigest(setOf(hashA), setOf(hashB)))
         assertFalse(CallerSignatureVerifier.hasMatchingDigest(emptySet(), setOf(hashA)))
         assertFalse(CallerSignatureVerifier.hasMatchingDigest(setOf(hashA), emptySet()))
+    }
+
+    @Test
+    fun roundTripsConfigAcrossAllModesThemeAndPairedDevice() {
+        val modes = listOf(
+            TransportMode.USB,
+            TransportMode.WIFI_DIRECT,
+            TransportMode.CAR_HOTSPOT,
+            TransportMode.SAME_LAN,
+        )
+        for (mode in modes) {
+            val theme = when (mode) {
+                TransportMode.USB -> AppThemeMode.DARK
+                TransportMode.WIFI_DIRECT -> AppThemeMode.LIGHT
+                else -> AppThemeMode.AUTO
+            }
+            val original = CarPlaySettings(
+                initialSetupCompleted = true,
+                transportMode = mode,
+                autoStart = true,
+                hotspotSsid = "BYD-Hotspot",
+                hotspotPassphrase = "secret-password-123",
+                hotspotInterface = "ap0",
+                sameLanHost = "192.168.1.42",
+                targetBtMac = "AA:BB:CC:DD:EE:FF",
+                targetBtName = "iPhone de Pedro",
+                askWhichDevice = true,
+                themeMode = theme,
+                displayScalePercent = 85,
+                displayFps = 30,
+                displayWidthPhysicalMm = 280,
+                weakDeviceMode = true,
+                audioFocusEnabled = false,
+                mainBufferedAudioEnabled = true,
+                microphoneEnabled = true,
+                microphoneOpusEnabled = false,
+                suspendCarBluetooth = true,
+                clusterProjectionShape = ClusterProjectionShape.FULL,
+                selectedClusterRoute = BydClusterRoute.DILINK3_AUTOCONTAINER,
+                steeringWheelCallsEnabled = false,
+            )
+            val map = BridgeContractV1.configToMap(original)
+            val parsed = BridgeContractV1.parseConfig(map)
+            assertEquals(original, parsed)
+            assertEquals(mode, parsed.transportMode)
+            assertEquals(theme, parsed.themeMode)
+            assertEquals("AA:BB:CC:DD:EE:FF", parsed.targetBtMac)
+            assertEquals("iPhone de Pedro", parsed.targetBtName)
+            assertTrue(parsed.askWhichDevice)
+            assertEquals("192.168.1.42", parsed.sameLanHost)
+        }
     }
 }

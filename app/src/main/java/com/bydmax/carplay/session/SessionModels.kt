@@ -5,14 +5,36 @@ import com.bydmax.carplay.byd.BydClusterRoute
 /** Preferred connection transport selectable by the driver or IPC bridge. */
 enum class TransportMode(val code: Int, val label: String) {
     AUTO(0, "Automático"),
-    USB(1, "USB (cabeado)"),
+    USB(1, "USB (Cabo)"),
     WIFI_DIRECT(2, "Wi-Fi Direct"),
     CAR_HOTSPOT(3, "Hotspot do carro"),
-    SAME_LAN(4, "Mesma rede Wi-Fi");
+    SAME_LAN(4, "Mesma LAN");
 
     companion object {
         fun fromCode(code: Int): TransportMode = entries.firstOrNull { it.code == code } ?: AUTO
+        fun fromName(name: String?): TransportMode? = entries.firstOrNull { it.name == name }
     }
+}
+
+/** App appearance preference selectable during setup and synced over IPC. */
+enum class AppThemeMode(val key: String, val label: String) {
+    AUTO("auto", "Automático"),
+    LIGHT("light", "Claro"),
+    DARK("dark", "Escuro");
+
+    companion object {
+        fun fromKey(key: String?): AppThemeMode =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) || it.name.equals(key, ignoreCase = true) }
+                ?: AUTO
+    }
+}
+
+/** Minimal representation of a Bluetooth device paired with the car head unit. */
+data class PairedDevice(
+    val name: String,
+    val mac: String,
+) {
+    val displayLabel: String get() = name.ifBlank { mac }
 }
 
 /** Normalized CarPlay session lifecycle state exposed to UI and IPC. */
@@ -128,13 +150,19 @@ enum class ClusterProjectionShape(val key: String, val label: String) {
     FULL("full", "Tela cheia"),
 }
 
-/** Immutable snapshot of non-secret runtime settings edited in `CarPlaySettingsScreen`. */
+/** Immutable snapshot of non-secret runtime settings edited in setup or synced via BYD Max IPC. */
 data class CarPlaySettings(
-    val transportMode: TransportMode = TransportMode.AUTO,
+    val initialSetupCompleted: Boolean = false,
+    val transportMode: TransportMode = TransportMode.USB,
     val autoStart: Boolean = false,
     val hotspotSsid: String = "",
     val hotspotPassphrase: String = "",
     val hotspotInterface: String = "",
+    val sameLanHost: String = "",
+    val targetBtMac: String = "",
+    val targetBtName: String = "",
+    val askWhichDevice: Boolean = false,
+    val themeMode: AppThemeMode = AppThemeMode.AUTO,
     val displayScalePercent: Int = 100,
     val displayFps: Int = 60,
     val displayWidthPhysicalMm: Int = 260,

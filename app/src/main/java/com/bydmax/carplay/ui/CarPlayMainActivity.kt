@@ -1,5 +1,6 @@
 package com.bydmax.carplay.ui
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Build
@@ -11,9 +12,12 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,10 +28,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -36,74 +40,99 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.bydmax.carplay.session.CarPlaySessionManager
 import com.bydmax.carplay.session.HealthWarning
-import com.bydmax.carplay.session.NowPlayingSnapshot
+import com.bydmax.carplay.session.PairedDevice
+import com.bydmax.carplay.session.PairedDeviceReader
 import com.bydmax.carplay.session.SessionSnapshot
 import com.bydmax.carplay.session.SessionState
-import com.bydmax.carplay.session.TurnSnapshot
 import com.shilapi.xcertplay.airplay.AirPlayContact
+
+private enum class AppScreen { HOME, SETTINGS, GUIDE }
 
 /**
  * Fullscreen automotive launcher activity for CarPlay4BydMax.
  * Written from scratch in Kotlin + Jetpack Compose (GPL-3.0).
+ *
+ * First open (`initialSetupCompleted == false`) opens directly on [CarPlaySettingsScreen];
+ * subsequent opens go straight to the Main Screen (or fullscreen CarPlay video when connected).
  */
 class CarPlayMainActivity : ComponentActivity() {
     private lateinit var sessionManager: CarPlaySessionManager
-    private var showSettings by mutableStateOf(false)
+    private var currentScreen by mutableStateOf(AppScreen.HOME)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sessionManager = CarPlaySessionManager.getInstance(this)
-        showSettings = intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS, false) == true
+        val openSettings = intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS, false) == true
+        currentScreen = if (openSettings || !sessionManager.settings.value.initialSetupCompleted) {
+            AppScreen.SETTINGS
+        } else {
+            AppScreen.HOME
+        }
         applyFullscreen()
 
         setContent {
-            CarPlayTheme {
-                val session by sessionManager.session.collectAsState()
-                val warnings by sessionManager.warnings.collectAsState()
-                val turn by sessionManager.turn.collectAsState()
-                val nowPlaying by sessionManager.nowPlaying.collectAsState()
+            val settings by sessionManager.settings.collectAsState()
+            val session by sessionManager.session.collectAsState()
+            val warnings by sessionManager.warnings.collectAsState()
 
+            CarPlayTheme(themeMode = settings.themeMode) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = CarPlayColors.Background,
                 ) {
-                    if (showSettings) {
-                        CarPlaySettingsScreen(
+                    when (currentScreen) {
+                        AppScreen.SETTINGS -> CarPlaySettingsScreen(
                             sessionManager = sessionManager,
-                            onBack = { showSettings = false },
+                            isInitialSetup = !settings.initialSetupCompleted,
+                            onSavedAndContinue = { currentScreen = AppScreen.HOME },
+                            onBack = {
+                                if (settings.initialSetupCompleted) currentScreen = AppScreen.HOME
+                            },
                         )
-                    } else if (session.state == SessionState.CONNECTED) {
-                        ConnectedCarPlayView(
-                            session = session,
+
+                        AppScreen.GUIDE -> CarPlayGuideScreen(
                             sessionManager = sessionManager,
-                            onOpenSettings = { showSettings = true },
-                            onDisconnect = { sessionManager.disconnect() },
+                            onBack = { currentScreen = AppScreen.HOME },
                         )
-                    } else {
-                        DisconnectedDashboard(
-                            session = session,
-                            warnings = warnings,
-                            turn = turn,
-                            nowPlaying = nowPlaying,
-                            generationLabel = sessionManager.profile.generation.name,
-                            detectionSource = sessionManager.profile.source.name,
-                            allowedRouteCount = sessionManager.profile.allowedRoutes.size,
-                            onConnect = { sessionManager.connect() },
-                            onDisconnect = { sessionManager.disconnect() },
-                            onOpenSettings = { showSettings = true },
-                        )
+
+                        AppScreen.HOME -> if (session.state == SessionState.CONNECTED) {
+                            ConnectedCarPlayView(
+                                session = session,
+                                sessionManager = sessionManager,
+                                onOpenSettings = { currentScreen = AppScreen.SETTINGS },
+                                onDisconnect = { sessionManager.disconnect() },
+                            )
+                        } else {
+                            DisconnectedHomeScreen(
+                                sessionManager = sessionManager,
+                                session = session,
+                                warnings = warnings,
+                                selectedBtName = settings.targetBtName,
+                                selectedBtMac = settings.targetBtMac,
+                                askWhichDevice = settings.askWhichDevice,
+                                transportLabel = settings.transportMode.label,
+                                generationSummary = formatGenerationBadge(sessionManager.profile.generation.name),
+                                onOpenSettings = { currentScreen = AppScreen.SETTINGS },
+                                onOpenGuide = { currentScreen = AppScreen.GUIDE },
+                            )
+                        }
                     }
                 }
             }
@@ -114,7 +143,7 @@ class CarPlayMainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra(EXTRA_OPEN_SETTINGS, false)) {
-            showSettings = true
+            currentScreen = AppScreen.SETTINGS
         }
     }
 
@@ -191,12 +220,11 @@ private fun ConnectedCarPlayView(
             },
         )
 
-        // Slim high-contrast floating bar for safe quick access while driving.
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(12.dp)
-                .background(CarPlayColors.Surface.copy(alpha = 0.85f), RoundedCornerShape(12.dp))
+                .background(CarPlayColors.Surface.copy(alpha = 0.88f), RoundedCornerShape(12.dp))
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -212,7 +240,7 @@ private fun ConnectedCarPlayView(
                 onClick = onOpenSettings,
                 modifier = Modifier.heightIn(min = 48.dp),
             ) {
-                Text("Configurações")
+                Text("Configuração")
             }
             Button(
                 onClick = onDisconnect,
@@ -226,18 +254,34 @@ private fun ConnectedCarPlayView(
 }
 
 @Composable
-private fun DisconnectedDashboard(
+private fun DisconnectedHomeScreen(
+    sessionManager: CarPlaySessionManager,
     session: SessionSnapshot,
     warnings: List<HealthWarning>,
-    turn: TurnSnapshot,
-    nowPlaying: NowPlayingSnapshot,
-    generationLabel: String,
-    detectionSource: String,
-    allowedRouteCount: Int,
-    onConnect: () -> Unit,
-    onDisconnect: () -> Unit,
+    selectedBtName: String,
+    selectedBtMac: String,
+    askWhichDevice: Boolean,
+    transportLabel: String,
+    generationSummary: String,
     onOpenSettings: () -> Unit,
+    onOpenGuide: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var pairedResult by remember { mutableStateOf(PairedDeviceReader.readBonded(context)) }
+    var showDevicePicker by remember { mutableStateOf(false) }
+    var connectAfterPick by remember { mutableStateOf(false) }
+
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        pairedResult = PairedDeviceReader.readBonded(context)
+        if (!pairedResult.permissionMissing) showDevicePicker = true
+    }
+
+    LaunchedEffect(Unit) {
+        pairedResult = PairedDeviceReader.readBonded(context)
+    }
+
     val busy = session.state == SessionState.WAITING_AUTH ||
         session.state == SessionState.CONNECTING ||
         session.state == SessionState.RECONNECTING
@@ -251,6 +295,20 @@ private fun DisconnectedDashboard(
         SessionState.IDLE -> CarPlayColors.TextSecondary
     }
 
+    val deviceDisplayName = selectedBtName.ifBlank { selectedBtMac }.ifBlank {
+        pairedResult.devices.firstOrNull()?.displayLabel ?: "Nenhum dispositivo pareado"
+    }
+
+    val openPicker: (Boolean) -> Unit = { startConnect ->
+        connectAfterPick = startConnect
+        pairedResult = PairedDeviceReader.readBonded(context)
+        if (pairedResult.permissionMissing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            btPermissionLauncher.launch(Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            showDevicePicker = true
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -258,6 +316,7 @@ private fun DisconnectedDashboard(
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        // Header + discreet status / generation badge
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -266,7 +325,7 @@ private fun DisconnectedDashboard(
             Column {
                 Text("CarPlay4BydMax", style = MaterialTheme.typography.headlineMedium)
                 Text(
-                    text = "Standalone • Transporte: ${session.transport.label}",
+                    text = "$generationSummary · $transportLabel",
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
@@ -276,19 +335,19 @@ private fun DisconnectedDashboard(
                 shape = RoundedCornerShape(10.dp),
             ) {
                 Text(
-                    text = session.state.name,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    text = session.statusDetail,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                     color = statusColor,
                     style = MaterialTheme.typography.labelLarge,
                 )
             }
         }
 
-        // HealthWarning banner(s)
+        // HealthWarning banners
         warnings.forEach { warning ->
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = CarPlayColors.Warning.copy(alpha = 0.16f)),
+                colors = CardDefaults.cardColors(containerColor = CarPlayColors.Warning.copy(alpha = 0.14f)),
                 border = BorderStroke(1.dp, CarPlayColors.Warning),
                 shape = RoundedCornerShape(12.dp),
             ) {
@@ -298,110 +357,180 @@ private fun DisconnectedDashboard(
                         style = MaterialTheme.typography.labelLarge,
                         color = CarPlayColors.Warning,
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text(text = warning.message, style = MaterialTheme.typography.bodyLarge)
+                    Text(text = warning.message, style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }
 
-        // Session status + BYD profile card
+        if (!session.errorMessage.isNullOrBlank()) {
+            Text(
+                text = session.errorMessage,
+                color = CarPlayColors.Danger,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+        }
+
+        Spacer(Modifier.height(4.dp))
+
+        // Large prominent paired-device selector card
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { openPicker(false) },
             colors = CardDefaults.cardColors(containerColor = CarPlayColors.Surface),
-            border = BorderStroke(1.dp, CarPlayColors.Border),
-            shape = RoundedCornerShape(14.dp),
+            border = BorderStroke(1.5.dp, CarPlayColors.Border),
+            shape = RoundedCornerShape(16.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 22.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Status da sessão", style = MaterialTheme.typography.titleMedium)
-                Text(session.statusDetail, style = MaterialTheme.typography.bodyLarge)
-                if (!session.errorMessage.isNullOrBlank()) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = session.errorMessage,
-                        color = CarPlayColors.Danger,
+                        text = "Dispositivo Bluetooth pareado",
                         style = MaterialTheme.typography.bodyMedium,
                     )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = deviceDisplayName,
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
-                Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Geração BYD detectada: $generationLabel ($detectionSource) • Rotas permitidas: $allowedRouteCount",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                if (session.phoneName.isNotBlank()) {
-                    Text("iPhone: ${session.phoneName}", style = MaterialTheme.typography.bodyMedium)
-                }
-            }
-        }
-
-        // Primary automotive actions (>= 56dp height)
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Button(
-                onClick = if (busy) onDisconnect else onConnect,
-                modifier = Modifier.weight(1f).height(58.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (busy) CarPlayColors.Danger else CarPlayColors.Primary,
-                ),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text(
-                    text = if (busy) "Desconectar" else "Conectar",
-                    color = if (busy) Color.White else CarPlayColors.OnPrimary,
-                    style = MaterialTheme.typography.titleMedium,
-                )
-            }
-            OutlinedButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.weight(1f).height(58.dp),
-                border = BorderStroke(1.5.dp, CarPlayColors.Primary),
-                shape = RoundedCornerShape(12.dp),
-            ) {
-                Text(
-                    text = "Configurações",
+                    text = "Trocar",
                     color = CarPlayColors.Primary,
                     style = MaterialTheme.typography.titleMedium,
                 )
             }
         }
 
-        if (turn.active || nowPlaying.title.isNotBlank()) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(containerColor = CarPlayColors.Surface),
-                border = BorderStroke(1.dp, CarPlayColors.Border),
-                shape = RoundedCornerShape(14.dp),
+        // Big primary button (>= 64dp)
+        Button(
+            onClick = {
+                if (busy) {
+                    sessionManager.disconnect()
+                } else {
+                    pairedResult = PairedDeviceReader.readBonded(context)
+                    if (askWhichDevice && pairedResult.devices.size >= 2) {
+                        openPicker(true)
+                    } else {
+                        sessionManager.connect()
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = if (busy) CarPlayColors.Danger else CarPlayColors.Primary,
+            ),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Text(
+                text = if (busy) "Desconectar" else "Iniciar conexão",
+                color = if (busy) Color.White else CarPlayColors.OnPrimary,
+                style = MaterialTheme.typography.titleLarge,
+            )
+        }
+
+        // Two smaller side-by-side buttons below: Configuração and Guia
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            OutlinedButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                border = BorderStroke(1.2.dp, CarPlayColors.Border),
+                shape = RoundedCornerShape(12.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    if (turn.active) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Navegação", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "${turn.nextRoad} (${turn.distanceMeters} m)",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
-                        }
-                    }
-                    if (turn.active && nowPlaying.title.isNotBlank()) {
-                        Spacer(Modifier.width(16.dp))
-                    }
-                    if (nowPlaying.title.isNotBlank()) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Tocando agora", style = MaterialTheme.typography.titleMedium)
-                            Text(
-                                text = "${nowPlaying.title} — ${nowPlaying.artist}",
-                                style = MaterialTheme.typography.bodyMedium,
-                            )
+                Text("Configuração", style = MaterialTheme.typography.titleMedium)
+            }
+            OutlinedButton(
+                onClick = onOpenGuide,
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                border = BorderStroke(1.2.dp, CarPlayColors.Border),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Text("Guia", style = MaterialTheme.typography.titleMedium)
+            }
+        }
+    }
+
+    if (showDevicePicker) {
+        PairedDeviceDialog(
+            devices = pairedResult.devices,
+            permissionMissing = pairedResult.permissionMissing,
+            bluetoothUnavailable = pairedResult.bluetoothUnavailable,
+            title = if (connectAfterPick) "Qual dispositivo conectar?" else "Selecionar dispositivo pareado",
+            selectedMac = selectedBtMac,
+            onSelect = { device ->
+                sessionManager.selectPairedDevice(device)
+                showDevicePicker = false
+                if (connectAfterPick) {
+                    connectAfterPick = false
+                    sessionManager.connect()
+                }
+            },
+            onDismiss = {
+                showDevicePicker = false
+                connectAfterPick = false
+            },
+        )
+    }
+}
+
+@Composable
+private fun PairedDeviceDialog(
+    devices: List<PairedDevice>,
+    permissionMissing: Boolean,
+    bluetoothUnavailable: Boolean,
+    title: String,
+    selectedMac: String,
+    onSelect: (PairedDevice) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    permissionMissing -> Text("Permita acesso a dispositivos Bluetooth próximos para listar os iPhones pareados.")
+                    bluetoothUnavailable -> Text("Bluetooth indisponível nesta central no momento.")
+                    devices.isEmpty() -> Text("Nenhum dispositivo pareado encontrado. Pareie seu iPhone no Bluetooth do carro.")
+                    else -> devices.forEach { device ->
+                        val isSelected = device.mac == selectedMac
+                        OutlinedButton(
+                            onClick = { onSelect(device) },
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+                            border = BorderStroke(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) CarPlayColors.Primary else CarPlayColors.Border,
+                            ),
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text(device.displayLabel, style = MaterialTheme.typography.titleMedium)
+                                Text(device.mac, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                     }
                 }
             }
-        }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Fechar") }
+        },
+    )
+}
+
+internal fun formatGenerationBadge(generationName: String): String {
+    val label = when (generationName) {
+        "DILINK_3" -> "DiLink 3.0"
+        "DILINK_4" -> "DiLink 4.0"
+        "PLATFORM_21" -> "Platform 21"
+        "DILINK_5" -> "DiLink 5.0/5.1"
+        else -> "BYD Genérico"
     }
+    return "$label · Android ${Build.VERSION.RELEASE}"
 }

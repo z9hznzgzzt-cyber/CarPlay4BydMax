@@ -38,37 +38,59 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
-import com.bydmax.carplay.byd.BydCapability
-import com.bydmax.carplay.byd.BydClusterRoute
-import com.bydmax.carplay.byd.BydGeneration
 import com.bydmax.carplay.mfi.MfiBackend
 import com.bydmax.carplay.mfi.MfiConfig
 import com.bydmax.carplay.mfi.MfiUriStore
 import com.bydmax.carplay.mfi.MfiValidationResult
+import com.bydmax.carplay.session.AppThemeMode
 import com.bydmax.carplay.session.CarPlaySessionManager
-import com.bydmax.carplay.session.ClusterProjectionShape
 import com.bydmax.carplay.session.TransportMode
 
+private val SetupConnectionModes = listOf(
+    TransportMode.USB,
+    TransportMode.WIFI_DIRECT,
+    TransportMode.CAR_HOTSPOT,
+    TransportMode.SAME_LAN,
+)
+
+private val SetupMfiBackends = listOf(
+    MfiBackend.LOCAL_DOCUMENT_FILES,
+    MfiBackend.USB_CH341,
+    MfiBackend.REMOTE_HTTP,
+)
+
 /**
- * Lean 4-section automotive settings screen written from scratch in Jetpack Compose (GPL-3.0):
- * 1. Autenticação MFi
- * 2. Conexão
- * 3. Tela e Áudio
- * 4. Cluster e Volante BYD (gated strictly by `BydGenerationProfile`)
+ * Lean initial setup / essential settings screen written from scratch in Jetpack Compose (GPL-3.0).
+ * Advanced display, audio, cluster, and steering-wheel controls live in BYD Max (`com.bydmax.app`).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CarPlaySettingsScreen(
     sessionManager: CarPlaySessionManager,
+    isInitialSetup: Boolean = false,
+    onSavedAndContinue: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
-    val settings by sessionManager.settings.collectAsState()
-    val profile = sessionManager.profile
-    val allowedRoutes = remember(profile) { sessionManager.routeManager.availableRoutes() }
+    val current by sessionManager.settings.collectAsState()
+
+    var transportMode by remember {
+        mutableStateOf(
+            if (current.transportMode in SetupConnectionModes) current.transportMode else TransportMode.USB,
+        )
+    }
+    var hotspotSsid by remember { mutableStateOf(current.hotspotSsid) }
+    var hotspotPassphrase by remember { mutableStateOf(current.hotspotPassphrase) }
+    var sameLanHost by remember { mutableStateOf(current.sameLanHost) }
+    var askWhichDevice by remember { mutableStateOf(current.askWhichDevice) }
+    var themeMode by remember { mutableStateOf(current.themeMode) }
 
     val initialMfi = remember { MfiUriStore.loadConfig(context) }
-    var mfiBackend by remember { mutableStateOf(initialMfi.backend) }
+    var mfiBackend by remember {
+        mutableStateOf(
+            if (initialMfi.backend in SetupMfiBackends) initialMfi.backend else MfiBackend.LOCAL_DOCUMENT_FILES,
+        )
+    }
     var certUri by remember { mutableStateOf((initialMfi as? MfiConfig.LocalDocumentFiles)?.certificateUri.orEmpty()) }
     var keyUri by remember { mutableStateOf((initialMfi as? MfiConfig.LocalDocumentFiles)?.privateKeyUri.orEmpty()) }
     var ch341Vid by remember {
@@ -83,45 +105,21 @@ fun CarPlaySettingsScreen(
                 .toString(16),
         )
     }
-    var i2cPath by remember {
-        mutableStateOf((initialMfi as? MfiConfig.LinuxI2c)?.devicePath ?: MfiConfig.LinuxI2c.DEFAULT_DEVICE_PATH)
-    }
     var remoteUrl by remember { mutableStateOf((initialMfi as? MfiConfig.RemoteHttp)?.serverUrl.orEmpty()) }
-    var remoteToken by remember { mutableStateOf(settings.remoteMfiToken) }
-    var mfiStatus by remember { mutableStateOf<String?>(null) }
-    var mfiValid by remember { mutableStateOf<Boolean?>(null) }
+    var remoteToken by remember { mutableStateOf(current.remoteMfiToken) }
+    var mfiFeedback by remember { mutableStateOf<String?>(null) }
+    var mfiOk by remember { mutableStateOf<Boolean?>(null) }
 
     val certPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             certUri = uri.toString()
-            if (keyUri.isNotBlank()) {
-                runCatching { MfiUriStore.saveLocalDocuments(context, uri, Uri.parse(keyUri)) }
-                    .onSuccess {
-                        mfiValid = true
-                        mfiStatus = "URIs .p7b/.pk8 salvas (somente referência persistente)."
-                    }
-                    .onFailure {
-                        mfiValid = false
-                        mfiStatus = it.message
-                    }
-            }
+            mfiFeedback = null
         }
     }
-
     val keyPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             keyUri = uri.toString()
-            if (certUri.isNotBlank()) {
-                runCatching { MfiUriStore.saveLocalDocuments(context, Uri.parse(certUri), uri) }
-                    .onSuccess {
-                        mfiValid = true
-                        mfiStatus = "URIs .p7b/.pk8 salvas (somente referência persistente)."
-                    }
-                    .onFailure {
-                        mfiValid = false
-                        mfiStatus = it.message
-                    }
-            }
+            mfiFeedback = null
         }
     }
 
@@ -129,7 +127,7 @@ fun CarPlaySettingsScreen(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(
@@ -137,34 +135,140 @@ fun CarPlaySettingsScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            Text("Configurações", style = MaterialTheme.typography.headlineMedium)
-            OutlinedButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text("Voltar")
+            Text(
+                text = if (isInitialSetup) "Configuração inicial" else "Configuração",
+                style = MaterialTheme.typography.headlineMedium,
+            )
+            if (!isInitialSetup) {
+                OutlinedButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Voltar")
+                }
             }
         }
 
-        // 1. Autenticação MFi
-        SettingsSectionCard("1. Autenticação MFi") {
+        // Read-only detected BYD generation badge
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = CarPlayColors.SurfaceElevated),
+            border = BorderStroke(1.dp, CarPlayColors.Border),
+            shape = RoundedCornerShape(12.dp),
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                Text("Sistema detectado (automático)", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    text = formatGenerationBadge(sessionManager.profile.generation.name),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+        }
+
+        // Modo de conexão (4 opções claras)
+        SetupSectionCard("Modo de conexão") {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MfiBackend.entries.forEach { backend ->
+                SetupConnectionModes.forEach { mode ->
                     FilterChip(
-                        selected = mfiBackend == backend,
-                        onClick = {
-                            mfiBackend = backend
-                            MfiUriStore.saveBackend(context, backend)
-                            mfiStatus = null
-                            mfiValid = null
-                        },
-                        label = { Text(mfiLabel(backend)) },
+                        selected = transportMode == mode,
+                        onClick = { transportMode = mode },
+                        label = { Text(mode.label) },
                         modifier = Modifier.heightIn(min = 48.dp),
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
+            if (transportMode == TransportMode.CAR_HOTSPOT) {
+                OutlinedTextField(
+                    value = hotspotSsid,
+                    onValueChange = { hotspotSsid = it },
+                    label = { Text("Nome do Wi-Fi / SSID") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = hotspotPassphrase,
+                    onValueChange = { hotspotPassphrase = it },
+                    label = { Text("Senha") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (transportMode == TransportMode.SAME_LAN) {
+                OutlinedTextField(
+                    value = hotspotSsid,
+                    onValueChange = { hotspotSsid = it },
+                    label = { Text("Nome do Wi-Fi / SSID") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = sameLanHost,
+                    onValueChange = { sameLanHost = it },
+                    label = { Text("IP/Host") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
+
+        // Dispositivos pareados
+        SetupSectionCard("Dispositivos pareados") {
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Perguntar qual dispositivo conectar",
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                )
+                Switch(checked = askWhichDevice, onCheckedChange = { askWhichDevice = it })
+            }
+        }
+
+        // Aparência
+        SetupSectionCard("Aparência") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AppThemeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = themeMode == mode,
+                        onClick = {
+                            themeMode = mode
+                            sessionManager.updateSettings(current.copy(themeMode = mode))
+                        },
+                        label = { Text(mode.label) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    )
+                }
+            }
+        }
+
+        // Autenticação MFi essencial
+        SetupSectionCard("Autenticação MFi") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SetupMfiBackends.forEach { backend ->
+                    FilterChip(
+                        selected = mfiBackend == backend,
+                        onClick = {
+                            mfiBackend = backend
+                            mfiFeedback = null
+                            mfiOk = null
+                        },
+                        label = {
+                            Text(
+                                when (backend) {
+                                    MfiBackend.LOCAL_DOCUMENT_FILES -> "Local (.p7b/.pk8)"
+                                    MfiBackend.USB_CH341 -> "CH341 (1a86:5512)"
+                                    else -> "Remote MFi"
+                                },
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    )
+                }
+            }
             when (mfiBackend) {
                 MfiBackend.LOCAL_DOCUMENT_FILES -> {
                     Text(
-                        "Selecione os arquivos DER .p7b e .pk8. Apenas a URI persistente é salva (nenhuma chave em SharedPreferences).",
+                        "Apenas as URIs persistentes são salvas (nenhuma chave em SharedPreferences).",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -180,12 +284,6 @@ fun CarPlaySettingsScreen(
                         ) {
                             Text(if (keyUri.isBlank()) "Selecionar .pk8" else "Trocar .pk8")
                         }
-                    }
-                    if (certUri.isNotBlank() || keyUri.isNotBlank()) {
-                        Text(
-                            text = "Cert: ${certUri.ifBlank { "—" }}\nChave: ${keyUri.ifBlank { "—" }}",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
                     }
                 }
 
@@ -208,16 +306,6 @@ fun CarPlaySettingsScreen(
                     }
                 }
 
-                MfiBackend.LINUX_I2C -> {
-                    OutlinedTextField(
-                        value = i2cPath,
-                        onValueChange = { i2cPath = it },
-                        label = { Text("Dispositivo /dev/i2c-N") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-
                 MfiBackend.REMOTE_HTTP -> {
                     OutlinedTextField(
                         value = remoteUrl,
@@ -235,210 +323,79 @@ fun CarPlaySettingsScreen(
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
+
+                MfiBackend.LINUX_I2C -> Unit
             }
-            Button(
-                onClick = {
-                    val candidate = when (mfiBackend) {
-                        MfiBackend.LOCAL_DOCUMENT_FILES -> MfiConfig.LocalDocumentFiles(certUri, keyUri)
-                        MfiBackend.USB_CH341 -> MfiConfig.UsbCh341(
-                            vendorId = ch341Vid.trim().toIntOrNull(16) ?: 0,
-                            productId = ch341Pid.trim().toIntOrNull(16) ?: 0,
-                        )
-                        MfiBackend.LINUX_I2C -> MfiConfig.LinuxI2c(i2cPath.trim())
-                        MfiBackend.REMOTE_HTTP -> MfiConfig.RemoteHttp(remoteUrl.trim(), remoteToken.ifEmpty { null })
-                    }
-                    when (val result = candidate.validate()) {
-                        is MfiValidationResult.Valid -> {
-                            when (candidate) {
-                                is MfiConfig.LocalDocumentFiles ->
-                                    MfiUriStore.saveLocalDocuments(context, Uri.parse(certUri), Uri.parse(keyUri))
-                                is MfiConfig.UsbCh341 ->
-                                    MfiUriStore.saveUsbCh341(context, candidate.vendorId, candidate.productId)
-                                is MfiConfig.LinuxI2c ->
-                                    MfiUriStore.saveLinuxI2c(context, candidate.devicePath)
-                                is MfiConfig.RemoteHttp -> {
-                                    MfiUriStore.saveRemoteServerUrl(context, candidate.serverUrl)
-                                    sessionManager.updateSettings(settings.copy(remoteMfiToken = remoteToken))
-                                }
-                            }
-                            mfiValid = true
-                            mfiStatus = "Configuração MFi válida e salva."
+            if (mfiFeedback != null) {
+                Text(
+                    text = mfiFeedback!!,
+                    color = if (mfiOk == true) CarPlayColors.Success else CarPlayColors.Danger,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+        }
+
+        // Discreet delegation note
+        Text(
+            text = "Ajustes avançados de tela, áudio, cluster e volante ficam no BYD Max.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+
+        // Primary save action
+        Button(
+            onClick = {
+                val candidate = when (mfiBackend) {
+                    MfiBackend.LOCAL_DOCUMENT_FILES -> MfiConfig.LocalDocumentFiles(certUri, keyUri)
+                    MfiBackend.USB_CH341 -> MfiConfig.UsbCh341(
+                        vendorId = ch341Vid.trim().toIntOrNull(16) ?: 0,
+                        productId = ch341Pid.trim().toIntOrNull(16) ?: 0,
+                    )
+                    MfiBackend.REMOTE_HTTP -> MfiConfig.RemoteHttp(remoteUrl.trim(), remoteToken.ifEmpty { null })
+                    MfiBackend.LINUX_I2C -> MfiConfig.LinuxI2c()
+                }
+                when (val result = candidate.validate()) {
+                    is MfiValidationResult.Valid -> {
+                        when (candidate) {
+                            is MfiConfig.LocalDocumentFiles ->
+                                MfiUriStore.saveLocalDocuments(context, Uri.parse(certUri), Uri.parse(keyUri))
+                            is MfiConfig.UsbCh341 ->
+                                MfiUriStore.saveUsbCh341(context, candidate.vendorId, candidate.productId)
+                            is MfiConfig.RemoteHttp ->
+                                MfiUriStore.saveRemoteServerUrl(context, candidate.serverUrl)
+                            is MfiConfig.LinuxI2c -> Unit
                         }
-                        is MfiValidationResult.Invalid -> {
-                            mfiValid = false
-                            mfiStatus = result.reason
-                        }
+                        mfiOk = true
+                        mfiFeedback = null
                     }
-                },
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Validar e salvar MFi")
-            }
-            if (mfiStatus != null) {
-                Text(
-                    text = mfiStatus!!,
-                    color = if (mfiValid == true) CarPlayColors.Success else CarPlayColors.Danger,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-        }
-
-        // 2. Conexão
-        SettingsSectionCard("2. Conexão") {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TransportMode.entries.forEach { mode ->
-                    FilterChip(
-                        selected = settings.transportMode == mode,
-                        onClick = { sessionManager.updateSettings(settings.copy(transportMode = mode)) },
-                        label = { Text(mode.label) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    )
-                }
-            }
-            SwitchRow(
-                title = "Iniciar automaticamente ao abrir",
-                checked = settings.autoStart,
-                onCheckedChange = { sessionManager.updateSettings(settings.copy(autoStart = it)) },
-            )
-            if (settings.transportMode == TransportMode.CAR_HOTSPOT || settings.transportMode == TransportMode.SAME_LAN) {
-                OutlinedTextField(
-                    value = settings.hotspotSsid,
-                    onValueChange = { sessionManager.updateSettings(settings.copy(hotspotSsid = it)) },
-                    label = { Text("SSID da rede Wi-Fi / Hotspot") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = settings.hotspotPassphrase,
-                    onValueChange = { sessionManager.updateSettings(settings.copy(hotspotPassphrase = it)) },
-                    label = { Text("Senha Wi-Fi") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                OutlinedTextField(
-                    value = settings.hotspotInterface,
-                    onValueChange = { sessionManager.updateSettings(settings.copy(hotspotInterface = it)) },
-                    label = { Text("Interface (opcional, ex.: wlan0 / ap0)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-
-        // 3. Tela e Áudio
-        SettingsSectionCard("3. Tela e Áudio") {
-            Text("Taxa de quadros (FPS)", style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(30, 60).forEach { fps ->
-                    FilterChip(
-                        selected = settings.displayFps == fps,
-                        onClick = { sessionManager.updateSettings(settings.copy(displayFps = fps)) },
-                        label = { Text("$fps FPS") },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    )
-                }
-            }
-            Text("Escala / Densidade", style = MaterialTheme.typography.bodyMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(75, 85, 100, 115, 125).forEach { scale ->
-                    FilterChip(
-                        selected = settings.displayScalePercent == scale,
-                        onClick = { sessionManager.updateSettings(settings.copy(displayScalePercent = scale)) },
-                        label = { Text("$scale%") },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    )
-                }
-            }
-            SwitchRow(
-                title = "Modo central fraca (teto 75%, buffer estável)",
-                checked = settings.weakDeviceMode,
-                onCheckedChange = { sessionManager.updateSettings(settings.copy(weakDeviceMode = it)) },
-            )
-            SwitchRow(
-                title = "Foco de áudio Android",
-                checked = settings.audioFocusEnabled,
-                onCheckedChange = { sessionManager.updateSettings(settings.copy(audioFocusEnabled = it)) },
-            )
-            SwitchRow(
-                title = "Buffer de música sem fio",
-                checked = settings.mainBufferedAudioEnabled,
-                onCheckedChange = { sessionManager.updateSettings(settings.copy(mainBufferedAudioEnabled = it)) },
-            )
-            SwitchRow(
-                title = "Microfone (Siri / chamadas)",
-                checked = settings.microphoneEnabled,
-                onCheckedChange = { sessionManager.updateSettings(settings.copy(microphoneEnabled = it)) },
-            )
-            SwitchRow(
-                title = "Opus no microfone",
-                checked = settings.microphoneOpusEnabled,
-                onCheckedChange = { sessionManager.updateSettings(settings.copy(microphoneOpusEnabled = it)) },
-            )
-            SwitchRow(
-                title = "Suspender áudio Bluetooth do carro durante sessão",
-                checked = settings.suspendCarBluetooth,
-                onCheckedChange = { sessionManager.updateSettings(settings.copy(suspendCarBluetooth = it)) },
-            )
-        }
-
-        // 4. Cluster e Volante BYD (gated strictly by BydGenerationProfile)
-        SettingsSectionCard("4. Cluster e Volante BYD") {
-            Text(
-                text = "Perfil ativo: ${profile.generation.name} (${profile.source.name})",
-                style = MaterialTheme.typography.bodyMedium,
-            )
-            Text("Rota de cluster (somente rotas compatíveis)", style = MaterialTheme.typography.bodyMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                allowedRoutes.forEach { route ->
-                    FilterChip(
-                        selected = settings.selectedClusterRoute == route,
-                        onClick = { sessionManager.updateSettings(settings.copy(selectedClusterRoute = route)) },
-                        label = { Text(routeLabel(route)) },
-                        modifier = Modifier.heightIn(min = 48.dp),
-                    )
-                }
-            }
-
-            if (profile.supports(BydCapability.PROJECTION_SHAPE_SWITCH)) {
-                Text("Formato da projeção (DiLink 3.0)", style = MaterialTheme.typography.bodyMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ClusterProjectionShape.entries.forEach { shape ->
-                        FilterChip(
-                            selected = settings.clusterProjectionShape == shape,
-                            onClick = {
-                                sessionManager.updateSettings(settings.copy(clusterProjectionShape = shape))
-                            },
-                            label = { Text(shape.label) },
-                            modifier = Modifier.heightIn(min = 48.dp),
-                        )
+                    is MfiValidationResult.Invalid -> {
+                        // Allow completing initial setup cleanly while surfacing the MFi notice.
+                        mfiOk = false
+                        mfiFeedback = result.reason
                     }
                 }
-                Text(
-                    text = "Sequência AutoContainer segura com intervalo mínimo >= ${profile.autoContainerMinStepDelayMs} ms.",
-                    style = MaterialTheme.typography.bodyMedium,
+                val updated = current.copy(
+                    transportMode = transportMode,
+                    hotspotSsid = hotspotSsid.trim(),
+                    hotspotPassphrase = hotspotPassphrase,
+                    sameLanHost = sameLanHost.trim(),
+                    askWhichDevice = askWhichDevice,
+                    themeMode = themeMode,
+                    remoteMfiToken = remoteToken,
                 )
-            }
-
-            if (profile.generation == BydGeneration.DILINK_3) {
-                Text(
-                    text = "Rotas DiLink 4 / Platform 21 / DiLink 5 ficam ocultas automaticamente para proteger o cluster.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = CarPlayColors.Success,
-                )
-            }
-
-            SwitchRow(
-                title = "Controles de chamada no volante",
-                checked = settings.steeringWheelCallsEnabled,
-                onCheckedChange = { sessionManager.updateSettings(settings.copy(steeringWheelCallsEnabled = it)) },
-            )
+                sessionManager.completeInitialSetup(updated)
+                onSavedAndContinue()
+            },
+            modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
+            shape = RoundedCornerShape(14.dp),
+        ) {
+            Text("Salvar e continuar", style = MaterialTheme.typography.titleMedium)
         }
+        Spacer(Modifier.height(8.dp))
     }
 }
 
 @Composable
-private fun SettingsSectionCard(
+private fun SetupSectionCard(
     title: String,
     content: @Composable () -> Unit,
 ) {
@@ -456,41 +413,4 @@ private fun SettingsSectionCard(
             content()
         }
     }
-}
-
-@Composable
-private fun SwitchRow(
-    title: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge,
-            modifier = Modifier.weight(1f).padding(end = 12.dp),
-        )
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-private fun mfiLabel(backend: MfiBackend): String = when (backend) {
-    MfiBackend.LOCAL_DOCUMENT_FILES -> "Local (.p7b/.pk8)"
-    MfiBackend.USB_CH341 -> "USB/CH341"
-    MfiBackend.LINUX_I2C -> "/dev/i2c-N"
-    MfiBackend.REMOTE_HTTP -> "Remote MFi"
-}
-
-private fun routeLabel(route: BydClusterRoute): String = when (route) {
-    BydClusterRoute.NONE -> "Desativado"
-    BydClusterRoute.DILINK3_AUTOCONTAINER -> "DiLink 3 AutoContainer"
-    BydClusterRoute.DILINK3_AMAP_SIMPLE_NAVI -> "DiLink 3 AMap Simples"
-    BydClusterRoute.DILINK4_XDJA_ADB -> "DiLink 4 XDJA ADB"
-    BydClusterRoute.PLATFORM21_ADB -> "Platform 21 ADB"
-    BydClusterRoute.DILINK5_FISSION -> "DiLink 5 Fission"
-    BydClusterRoute.DILINK5_STANDALONE_HUD -> "DiLink 5.1 HUD Direto"
 }

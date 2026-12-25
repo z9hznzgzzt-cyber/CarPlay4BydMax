@@ -56,6 +56,18 @@ class CarPlayBridgeService : Service() {
             return BridgeContractV1.sessionBundle(sessionManager.session.value)
         }
 
+        override fun getConfig(): Bundle {
+            callerVerifier.enforceCallerAuthorized()
+            return BridgeContractV1.configBundle(sessionManager.settings.value)
+        }
+
+        override fun applyConfig(config: Bundle?): Boolean {
+            callerVerifier.enforceCallerAuthorized()
+            if (config == null) return false
+            val merged = BridgeContractV1.parseConfig(config, base = sessionManager.settings.value)
+            return sessionManager.applyConfigFromIpc(merged)
+        }
+
         override fun registerCallback(callback: ICarPlayBridgeCallbackV1?) {
             callerVerifier.enforceCallerAuthorized()
             if (callback == null) return

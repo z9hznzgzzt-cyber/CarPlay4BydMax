@@ -136,6 +136,27 @@ class CarPlaySessionManager private constructor(context: Context) {
         }
     }
 
+    /** Saves initial setup settings and marks first-run onboarding as completed. */
+    fun completeInitialSetup(updated: CarPlaySettings) {
+        updateSettings(updated.copy(initialSetupCompleted = true))
+    }
+
+    /** Remembers the Bluetooth device chosen by the driver for quick wireless reconnect. */
+    fun selectPairedDevice(device: PairedDevice) {
+        updateSettings(
+            _settings.value.copy(
+                targetBtMac = device.mac.trim(),
+                targetBtName = device.displayLabel.trim(),
+            ),
+        )
+    }
+
+    /** Applies a config update received over `ICarPlayBridgeV1.applyConfig`. */
+    fun applyConfigFromIpc(updated: CarPlaySettings): Boolean {
+        updateSettings(updated)
+        return true
+    }
+
     /** Attaches or detaches the main `displayId = 0` video surface. */
     fun attachMainSurface(surface: Surface?, width: Int, height: Int) {
         activeSurface = surface
@@ -594,6 +615,7 @@ class CarPlaySessionManager private constructor(context: Context) {
             existingWifiSsid = if (hotspotMode == WirelessHotspotMode.EXISTING_WIFI) current.hotspotSsid else "",
             existingWifiPassphrase = if (hotspotMode == WirelessHotspotMode.EXISTING_WIFI) current.hotspotPassphrase else "",
             existingWifiInterface = current.hotspotInterface.takeIf { hotspotMode == WirelessHotspotMode.EXISTING_WIFI && it.isNotBlank() },
+            wirelessBluetoothDeviceAddress = current.targetBtMac.takeIf { it.isNotBlank() },
         )
     }
 

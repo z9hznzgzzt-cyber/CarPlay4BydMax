@@ -7,6 +7,8 @@ interface ICarPlayBridgeV1 {
     int getProtocolVersion();
     Bundle getCapabilities();
     Bundle getCurrentSessionState();
+    Bundle getConfig();
+    boolean applyConfig(in Bundle config);
     void registerCallback(ICarPlayBridgeCallbackV1 callback);
     void unregisterCallback(ICarPlayBridgeCallbackV1 callback);
     boolean openMainDisplay();
