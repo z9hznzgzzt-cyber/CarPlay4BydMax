@@ -1,0 +1,23 @@
+# Local machine and build configuration
+local.properties
+signing.properties
+
+# Keys, keystores, and MFi credentials (never commit)
+*.jks
+*.keystore
+*.pk8
+*.p7b
+runtime-assets/
+
+# Gradle & build outputs
+.gradle/
+build/
+**/build/
+*.log
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db
