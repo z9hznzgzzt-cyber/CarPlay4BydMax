@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CH341 USB-to-I2C MFi adapter (1a86:5512) -->
+    <usb-device vendor-id="6790" product-id="21778" />
+    <!-- Apple iPhone (05ac) -->
+    <usb-device vendor-id="1452" />
+</resources>

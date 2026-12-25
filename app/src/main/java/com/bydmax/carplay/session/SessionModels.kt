@@ -1,0 +1,151 @@
+package com.bydmax.carplay.session
+
+import com.bydmax.carplay.byd.BydClusterRoute
+
+/** Preferred connection transport selectable by the driver or IPC bridge. */
+enum class TransportMode(val code: Int, val label: String) {
+    AUTO(0, "Automático"),
+    USB(1, "USB (cabeado)"),
+    WIFI_DIRECT(2, "Wi-Fi Direct"),
+    CAR_HOTSPOT(3, "Hotspot do carro"),
+    SAME_LAN(4, "Mesma rede Wi-Fi");
+
+    companion object {
+        fun fromCode(code: Int): TransportMode = entries.firstOrNull { it.code == code } ?: AUTO
+    }
+}
+
+/** Normalized CarPlay session lifecycle state exposed to UI and IPC. */
+enum class SessionState(val code: Int) {
+    IDLE(0),
+    WAITING_AUTH(1),
+    CONNECTING(2),
+    CONNECTED(3),
+    RECONNECTING(4),
+    ERROR(5),
+}
+
+/** Actionable health warnings surfaced to the UI banner and IPC bridge. */
+enum class HealthWarningCode {
+    MFI_MISSING,
+    MFI_FAILED,
+    CARPLAYSERV_CONFLICT,
+    WIFI_BUSY,
+    MIC_RECOVERY,
+    CLUSTER_UNAVAILABLE,
+}
+
+data class HealthWarning(
+    val code: HealthWarningCode,
+    val message: String,
+    val timestampMs: Long = System.currentTimeMillis(),
+)
+
+data class SessionSnapshot(
+    val state: SessionState = SessionState.IDLE,
+    val transport: TransportMode = TransportMode.AUTO,
+    val phoneName: String = "",
+    val mainDisplayActive: Boolean = false,
+    val clusterActive: Boolean = false,
+    val statusDetail: String = "Desconectado",
+    val errorMessage: String? = null,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class TurnSnapshot(
+    val active: Boolean = false,
+    val maneuverCode: Int = 0,
+    val roundaboutExit: Int = 0,
+    val currentRoad: String = "",
+    val nextRoad: String = "",
+    val distanceMeters: Int = -1,
+    val etaEpochSeconds: Long = -1L,
+    val remainingSeconds: Int = -1,
+    val remainingMeters: Int = -1,
+)
+
+data class NowPlayingSnapshot(
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val durationMs: Long = 0L,
+    val positionMs: Long = 0L,
+    val isPlaying: Boolean = false,
+    val artworkJpeg: ByteArray? = null,
+) {
+    /** Returns a copy enforcing the 64 KB cap for Binder / IPC transport. */
+    fun sanitized(): NowPlayingSnapshot {
+        val bounded = artworkJpeg?.takeIf { it.isNotEmpty() && it.size <= MAX_ARTWORK_BYTES }?.copyOf()
+        return copy(artworkJpeg = bounded)
+    }
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is NowPlayingSnapshot) return false
+        return title == other.title &&
+            artist == other.artist &&
+            album == other.album &&
+            durationMs == other.durationMs &&
+            positionMs == other.positionMs &&
+            isPlaying == other.isPlaying &&
+            ((artworkJpeg == null && other.artworkJpeg == null) ||
+                (artworkJpeg != null && other.artworkJpeg != null && artworkJpeg.contentEquals(other.artworkJpeg)))
+    }
+
+    override fun hashCode(): Int {
+        var result = title.hashCode()
+        result = 31 * result + artist.hashCode()
+        result = 31 * result + album.hashCode()
+        result = 31 * result + durationMs.hashCode()
+        result = 31 * result + positionMs.hashCode()
+        result = 31 * result + isPlaying.hashCode()
+        result = 31 * result + (artworkJpeg?.contentHashCode() ?: 0)
+        return result
+    }
+
+    companion object {
+        const val MAX_ARTWORK_BYTES: Int = 64 * 1024
+        const val MAX_ARTWORK_DIMENSION_PX: Int = 256
+    }
+}
+
+/** Cluster target configuration received internally or via `ICarPlayBridgeV1.setClusterTarget`. */
+data class ClusterTargetSpec(
+    val displayId: Int = -1,
+    val widthPx: Int = 0,
+    val heightPx: Int = 0,
+    val fullScreenRccActive: Boolean = false,
+    val safeLeftPx: Int = 0,
+    val safeTopPx: Int = 0,
+    val safeRightPx: Int = 0,
+    val safeBottomPx: Int = 0,
+    val requestedRoute: BydClusterRoute? = null,
+)
+
+/** Cluster projection shape for BYD head units that support switching (e.g. DiLink 3.0). */
+enum class ClusterProjectionShape(val key: String, val label: String) {
+    HALF("half", "Meia tela"),
+    FULL("full", "Tela cheia"),
+}
+
+/** Immutable snapshot of non-secret runtime settings edited in `CarPlaySettingsScreen`. */
+data class CarPlaySettings(
+    val transportMode: TransportMode = TransportMode.AUTO,
+    val autoStart: Boolean = false,
+    val hotspotSsid: String = "",
+    val hotspotPassphrase: String = "",
+    val hotspotInterface: String = "",
+    val displayScalePercent: Int = 100,
+    val displayFps: Int = 60,
+    val displayWidthPhysicalMm: Int = 260,
+    val weakDeviceMode: Boolean = false,
+    val audioFocusEnabled: Boolean = true,
+    val mainBufferedAudioEnabled: Boolean = true,
+    val microphoneEnabled: Boolean = true,
+    val microphoneOpusEnabled: Boolean = true,
+    val suspendCarBluetooth: Boolean = false,
+    val clusterProjectionShape: ClusterProjectionShape = ClusterProjectionShape.HALF,
+    val selectedClusterRoute: BydClusterRoute = BydClusterRoute.NONE,
+    val steeringWheelCallsEnabled: Boolean = true,
+    val remoteMfiToken: String = "",
+)

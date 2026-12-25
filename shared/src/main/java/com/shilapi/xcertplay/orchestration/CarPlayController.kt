@@ -204,6 +204,7 @@ class CarPlayController(
     private val clearPairRecord: (devicePublicKeyPem: ByteArray) -> Unit = {},
     private val locationProvider: Iap2LocationProvider? = null,
     private val vehicleStatusProvider: com.shilapi.xcertplay.transport.VehicleStatusProvider? = null,
+    private val localMfiProvider: (() -> MfiSession)? = null,
 ) : Closeable {
     /** Wired restarts must not claim the iPhone while this controller still owns USB work. */
     val isWiredTransport: Boolean get() = config.transport == CarPlayTransport.WIRED
@@ -1180,12 +1181,19 @@ class CarPlayController(
         debugLog("mfi discovery backend=LocalOffline remoteFallback=disabled")
         executor.execute {
             try {
-                val signatures = AtomicInteger(0)
-                val client = LocalMfiAuthenticationClient.load(directory) { size ->
-                    debugLog("mfi local signature count=${signatures.incrementAndGet()} digestBytes=$size")
+                val session = localMfiProvider?.invoke() ?: run {
+                    val signatures = AtomicInteger(0)
+                    val client = LocalMfiAuthenticationClient.load(directory) { size ->
+                        debugLog("mfi local signature count=${signatures.incrementAndGet()} digestBytes=$size")
+                    }
+                    MfiSession(client, null)
                 }
-                if (closed || phase != Phase.MFI) return@execute
-                mfiSession = MfiSession(client, null)
+                if (closed || phase != Phase.MFI) {
+                    session.close()
+                    return@execute
+                }
+                mfiSession = session
+                val client = session.client
                 debugLog("mfi local offline ready protocolMajor=${client.protocolMajor()} certificateBytes=${client.readCertificate().size}")
                 onStatus(CarPlayStatus.MfiReady)
                 startPhone()
