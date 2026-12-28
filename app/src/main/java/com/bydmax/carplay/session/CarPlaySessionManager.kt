@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import android.view.Surface
 import com.bydmax.carplay.byd.BydClusterRoute
 import com.bydmax.carplay.byd.BydClusterRouteManager
@@ -22,12 +23,13 @@ import com.shilapi.xcertplay.airplay.AirPlayContact
 import com.shilapi.xcertplay.airplay.AirPlayDeviceInfo
 import com.shilapi.xcertplay.airplay.AirPlayDisplayConfig
 import com.shilapi.xcertplay.airplay.AirPlayIdentity
-import com.shilapi.xcertplay.airplay.AirPlayMediaHandler
 import com.shilapi.xcertplay.airplay.AirPlaySession
 import com.shilapi.xcertplay.airplay.AirPlaySessionListener
+import com.shilapi.xcertplay.airplay.CarPlayMediaEngine
 import com.shilapi.xcertplay.airplay.PairingStore
 import com.shilapi.xcertplay.hud.BydNavigationOutputs
 import com.shilapi.xcertplay.hud.ClusterTurnGuidance
+import com.shilapi.xcertplay.media.AndroidMediaSink
 import com.shilapi.xcertplay.orchestration.CarPlayController
 import com.shilapi.xcertplay.orchestration.CarPlayRuntimeConfig
 import com.shilapi.xcertplay.orchestration.CarPlayStatus
@@ -88,6 +90,8 @@ class CarPlaySessionManager private constructor(context: Context) {
     val clusterTarget: StateFlow<ClusterTargetSpec?> = _clusterTarget.asStateFlow()
 
     @Volatile private var controller: CarPlayController? = null
+    @Volatile private var mediaSink: AndroidMediaSink? = null
+    @Volatile private var mediaEngine: CarPlayMediaEngine? = null
     @Volatile private var activeSurface: Surface? = null
     @Volatile private var mainSurfaceWidth: Int = 1280
     @Volatile private var mainSurfaceHeight: Int = 720
@@ -159,11 +163,18 @@ class CarPlaySessionManager private constructor(context: Context) {
 
     /** Attaches or detaches the main `displayId = 0` video surface. */
     fun attachMainSurface(surface: Surface?, width: Int, height: Int) {
+        val previous = activeSurface
         activeSurface = surface
         if (width > 0) mainSurfaceWidth = width
         if (height > 0) mainSurfaceHeight = height
+        val sink = mediaSink
         if (surface != null) {
             surfaceAttachments.incrementAndGet()
+            sink?.setSurface(MAIN_SCREEN_TYPE, surface)
+            Log.i(TAG, "Main surface attached ${width}x${height} sinkReady=${sink != null}")
+        } else if (previous != null) {
+            sink?.clearSurface(MAIN_SCREEN_TYPE, previous)
+            Log.i(TAG, "Main surface detached")
         }
         _session.update {
             it.copy(
@@ -310,7 +321,34 @@ class CarPlaySessionManager private constructor(context: Context) {
             )
 
             val runtimeConfig = buildRuntimeConfig(transportMode, mfiConfig)
-            val airPlayConfig = buildAirPlayConfig(_settings.value)
+            val currentSettings = _settings.value
+            val airPlayConfig = buildAirPlayConfig(currentSettings)
+            val sink = AndroidMediaSink(
+                surface = activeSurface,
+                videoWidth = airPlayConfig.main.widthPixels,
+                videoHeight = airPlayConfig.main.heightPixels,
+                audioFocusEnabled = currentSettings.audioFocusEnabled,
+                context = appContext,
+                mainVideoFrameRate = currentSettings.displayFps,
+                onScreenStreamActiveChanged = { type, active ->
+                    if (type == MAIN_SCREEN_TYPE) {
+                        Log.i(TAG, "Main screen stream active=$active")
+                        _session.update {
+                            it.copy(
+                                mainDisplayActive = active && activeSurface != null,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                        }
+                    }
+                },
+            )
+            val engine = CarPlayMediaEngine(
+                sink = sink,
+                microphoneEnabled = currentSettings.microphoneEnabled,
+            )
+            mediaSink = sink
+            mediaEngine = engine
+
             val localProvider = if (mfiConfig is MfiConfig.LocalDocumentFiles) {
                 { RuntimeMfiProvider.openLocalDocuments(appContext, mfiConfig) }
             } else {
@@ -325,11 +363,15 @@ class CarPlaySessionManager private constructor(context: Context) {
                     identity = identity,
                     pairings = pairings,
                     listener = sessionListener,
-                    media = mediaHandler,
+                    media = engine,
                     reportStatus = ::onControllerStatus,
                     localMfiProvider = localProvider,
                 )
             } catch (error: Exception) {
+                runCatching { sink.close() }
+                mediaSink = null
+                mediaEngine = null
+                Log.e(TAG, "Failed to start CarPlayController", error)
                 addWarning(HealthWarningCode.MFI_FAILED, error.message ?: "Falha ao iniciar CarPlayController")
                 _session.value = SessionSnapshot(
                     state = SessionState.ERROR,
@@ -342,6 +384,7 @@ class CarPlaySessionManager private constructor(context: Context) {
 
             controller = created
             created.start()
+            Log.i(TAG, "CarPlayController started transport=$transportMode mfi=${mfiConfig.backend}")
         }
     }
 
@@ -361,6 +404,12 @@ class CarPlaySessionManager private constructor(context: Context) {
         controller = null
         if (current != null) {
             runCatching { current.close() }
+        }
+        val sink = mediaSink
+        mediaSink = null
+        mediaEngine = null
+        if (sink != null) {
+            runCatching { sink.close() }
         }
         BydNavigationOutputs.endNow(preserveTurnOverlay = false)
     }
@@ -386,6 +435,7 @@ class CarPlaySessionManager private constructor(context: Context) {
     }
 
     private fun onControllerStatus(status: CarPlayStatus) {
+        Log.i(TAG, "Controller status=$status")
         val now = System.currentTimeMillis()
         when (status) {
             is CarPlayStatus.DiscoveringMfi,
@@ -523,18 +573,6 @@ class CarPlaySessionManager private constructor(context: Context) {
                     errorMessage = message,
                     updatedAtMs = System.currentTimeMillis(),
                 )
-            }
-        }
-    }
-
-    private val mediaHandler = object : AirPlayMediaHandler {
-        override fun hasMainScreenOutput(): Boolean = activeSurface != null
-
-        override fun mainScreenOutputAttachments(): Long = surfaceAttachments.get()
-
-        override fun onSessionClosed(session: AirPlaySession) {
-            _session.update {
-                it.copy(mainDisplayActive = false, updatedAtMs = System.currentTimeMillis())
             }
         }
     }
@@ -738,6 +776,8 @@ class CarPlaySessionManager private constructor(context: Context) {
     }
 
     companion object {
+        private const val TAG = "CarPlay4BydMax"
+        private const val MAIN_SCREEN_TYPE = 110
         private const val IDENTITY_PREFS = "bydmax_airplay_identity"
 
         @Volatile private var instance: CarPlaySessionManager? = null
