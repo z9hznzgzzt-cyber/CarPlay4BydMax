@@ -165,7 +165,7 @@ data class CarPlaySettings(
     val themeMode: AppThemeMode = AppThemeMode.AUTO,
     val displayScalePercent: Int = 100,
     val displayFps: Int = 60,
-    val displayWidthPhysicalMm: Int = 260,
+    val displayWidthPhysicalMm: Int = 320,
     val weakDeviceMode: Boolean = false,
     val audioFocusEnabled: Boolean = true,
     val mainBufferedAudioEnabled: Boolean = true,

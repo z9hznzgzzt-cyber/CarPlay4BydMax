@@ -63,7 +63,7 @@ object CarPlaySettingsStore {
             themeMode = theme,
             displayScalePercent = effectiveScale,
             displayFps = p.getInt(KEY_DISPLAY_FPS, 60).let { if (it <= 30) 30 else 60 },
-            displayWidthPhysicalMm = p.getInt(KEY_WIDTH_MM, 260).coerceIn(100, 500),
+            displayWidthPhysicalMm = p.getInt(KEY_WIDTH_MM, 320).coerceIn(100, 500),
             weakDeviceMode = weak,
             audioFocusEnabled = p.getBoolean(KEY_AUDIO_FOCUS, true),
             mainBufferedAudioEnabled = p.getBoolean(KEY_BUFFERED_AUDIO, true),

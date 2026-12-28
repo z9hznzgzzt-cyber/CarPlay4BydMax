@@ -3,9 +3,16 @@ package com.bydmax.carplay.session
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.os.Build
 import android.util.Log
 import android.view.Surface
+import java.io.ByteArrayOutputStream
 import com.bydmax.carplay.byd.BydClusterRoute
 import com.bydmax.carplay.byd.BydClusterRouteManager
 import com.bydmax.carplay.byd.BydDiLink3ClusterDriver
@@ -22,6 +29,7 @@ import com.shilapi.xcertplay.airplay.AirPlayConfig
 import com.shilapi.xcertplay.airplay.AirPlayContact
 import com.shilapi.xcertplay.airplay.AirPlayDeviceInfo
 import com.shilapi.xcertplay.airplay.AirPlayDisplayConfig
+import com.shilapi.xcertplay.airplay.AirPlayIcon
 import com.shilapi.xcertplay.airplay.AirPlayIdentity
 import com.shilapi.xcertplay.airplay.AirPlaySession
 import com.shilapi.xcertplay.airplay.AirPlaySessionListener
@@ -88,6 +96,9 @@ class CarPlaySessionManager private constructor(context: Context) {
 
     private val _clusterTarget = MutableStateFlow<ClusterTargetSpec?>(null)
     val clusterTarget: StateFlow<ClusterTargetSpec?> = _clusterTarget.asStateFlow()
+
+    private val _hostUiRequestCount = MutableStateFlow(0L)
+    val hostUiRequestCount: StateFlow<Long> = _hostUiRequestCount.asStateFlow()
 
     @Volatile private var controller: CarPlayController? = null
     @Volatile private var mediaSink: AndroidMediaSink? = null
@@ -564,6 +575,11 @@ class CarPlaySessionManager private constructor(context: Context) {
             }
         }
 
+        override fun onHostUiRequested(session: AirPlaySession) {
+            Log.i(TAG, "CarPlay requested host UI (BYD OEM icon tapped)")
+            _hostUiRequestCount.update { it + 1L }
+        }
+
         override fun onTransportError(message: String) {
             _session.update {
                 it.copy(
@@ -689,11 +705,42 @@ class CarPlaySessionManager private constructor(context: Context) {
             cluster = clusterDisplay,
             manufacturer = "BYDMax",
             model = "CarPlay4BydMax",
-            oemLabel = "BYD Max",
+            oemLabel = "BYD",
+            icons = listOf(buildOemReturnIcon()),
             microphone = current.microphoneEnabled,
             microphoneOpus = current.microphoneOpusEnabled,
             mainBufferedAudio = current.mainBufferedAudioEnabled,
         )
+    }
+
+    /** Generates a clean 120x120 PNG OEM return icon ("BYD") in memory. */
+    private fun buildOemReturnIcon(): AirPlayIcon {
+        val size = 120
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val rect = RectF(6f, 6f, size - 6f, size - 6f)
+        val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.rgb(15, 23, 36) }
+        val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.rgb(56, 189, 248)
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+        }
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 38f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        }
+        canvas.drawRoundRect(rect, 26f, 26f, bg)
+        canvas.drawRoundRect(rect, 26f, 26f, border)
+        val baseline = (size / 2f) - ((text.descent() + text.ascent()) / 2f)
+        canvas.drawText("BYD", size / 2f, baseline, text)
+        val bytes = ByteArrayOutputStream().use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            out.toByteArray()
+        }
+        bitmap.recycle()
+        return AirPlayIcon(widthPixels = size, heightPixels = size, data = bytes)
     }
 
     private fun checkPassiveStockConflict() {

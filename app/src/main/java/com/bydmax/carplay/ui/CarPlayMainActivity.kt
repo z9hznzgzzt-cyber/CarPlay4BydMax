@@ -11,6 +11,7 @@ import android.view.SurfaceView
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -61,7 +62,7 @@ import com.bydmax.carplay.session.PairedDevice
 import com.bydmax.carplay.session.PairedDeviceReader
 import com.bydmax.carplay.session.SessionSnapshot
 import com.bydmax.carplay.session.SessionState
-import com.shilapi.xcertplay.airplay.AirPlayContact
+import com.shilapi.xcertplay.media.CarPlayTouchMapper
 
 private enum class AppScreen { HOME, SETTINGS, GUIDE }
 
@@ -75,10 +76,13 @@ private enum class AppScreen { HOME, SETTINGS, GUIDE }
 class CarPlayMainActivity : ComponentActivity() {
     private lateinit var sessionManager: CarPlaySessionManager
     private var currentScreen by mutableStateOf(AppScreen.HOME)
+    private var showCarPlayVideo by mutableStateOf(true)
+    private var lastHandledHostUiRequest = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         sessionManager = CarPlaySessionManager.getInstance(this)
+        lastHandledHostUiRequest = sessionManager.hostUiRequestCount.value
         val openSettings = intent?.getBooleanExtra(EXTRA_OPEN_SETTINGS, false) == true
         currentScreen = if (openSettings || !sessionManager.settings.value.initialSetupCompleted) {
             AppScreen.SETTINGS
@@ -91,6 +95,20 @@ class CarPlayMainActivity : ComponentActivity() {
             val settings by sessionManager.settings.collectAsState()
             val session by sessionManager.session.collectAsState()
             val warnings by sessionManager.warnings.collectAsState()
+            val hostUiRequestCount by sessionManager.hostUiRequestCount.collectAsState()
+
+            LaunchedEffect(session.state) {
+                if (session.state == SessionState.CONNECTED) {
+                    showCarPlayVideo = true
+                }
+            }
+            LaunchedEffect(hostUiRequestCount) {
+                if (hostUiRequestCount > lastHandledHostUiRequest) {
+                    lastHandledHostUiRequest = hostUiRequestCount
+                    showCarPlayVideo = false
+                    currentScreen = AppScreen.HOME
+                }
+            }
 
             CarPlayTheme(themeMode = settings.themeMode) {
                 Surface(
@@ -112,12 +130,9 @@ class CarPlayMainActivity : ComponentActivity() {
                             onBack = { currentScreen = AppScreen.HOME },
                         )
 
-                        AppScreen.HOME -> if (session.state == SessionState.CONNECTED) {
+                        AppScreen.HOME -> if (session.state == SessionState.CONNECTED && showCarPlayVideo) {
                             ConnectedCarPlayView(
-                                session = session,
                                 sessionManager = sessionManager,
-                                onOpenSettings = { currentScreen = AppScreen.SETTINGS },
-                                onDisconnect = { sessionManager.disconnect() },
                             )
                         } else {
                             DisconnectedHomeScreen(
@@ -129,6 +144,11 @@ class CarPlayMainActivity : ComponentActivity() {
                                 askWhichDevice = settings.askWhichDevice,
                                 transportLabel = settings.transportMode.label,
                                 generationSummary = formatGenerationBadge(sessionManager.profile.generation.name),
+                                onReturnToCarPlay = if (session.state == SessionState.CONNECTED) {
+                                    { showCarPlayVideo = true }
+                                } else {
+                                    null
+                                },
                                 onOpenSettings = { currentScreen = AppScreen.SETTINGS },
                                 onOpenGuide = { currentScreen = AppScreen.GUIDE },
                             )
@@ -137,6 +157,11 @@ class CarPlayMainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        applyFullscreen()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -153,6 +178,12 @@ class CarPlayMainActivity : ComponentActivity() {
     }
 
     private fun applyFullscreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.let { controller ->
                 controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
@@ -177,10 +208,7 @@ class CarPlayMainActivity : ComponentActivity() {
 @SuppressLint("ClickableViewAccessibility")
 @Composable
 private fun ConnectedCarPlayView(
-    session: SessionSnapshot,
     sessionManager: CarPlaySessionManager,
-    onOpenSettings: () -> Unit,
-    onDisconnect: () -> Unit,
 ) {
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView(
@@ -201,55 +229,12 @@ private fun ConnectedCarPlayView(
                         }
                     })
                     setOnTouchListener { view, event ->
-                        val w = view.width.coerceAtLeast(1)
-                        val h = view.height.coerceAtLeast(1)
-                        val pressed = event.actionMasked != MotionEvent.ACTION_UP &&
-                            event.actionMasked != MotionEvent.ACTION_CANCEL
-                        val contacts = (0 until event.pointerCount).map { idx ->
-                            AirPlayContact(
-                                id = event.getPointerId(idx),
-                                x = (event.getX(idx) / w).coerceIn(0f, 1f).toDouble(),
-                                y = (event.getY(idx) / h).coerceIn(0f, 1f).toDouble(),
-                                down = pressed,
-                            )
-                        }
-                        sessionManager.sendTouch(contacts)
+                        sessionManager.sendTouch(CarPlayTouchMapper.contacts(event, view.width, view.height))
                         true
                     }
                 }
             },
         )
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(12.dp)
-                .background(CarPlayColors.Surface.copy(alpha = 0.88f), RoundedCornerShape(12.dp))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (session.phoneName.isNotBlank()) {
-                Text(
-                    text = session.phoneName,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = CarPlayColors.TextPrimary,
-                )
-            }
-            OutlinedButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Text("Configuração")
-            }
-            Button(
-                onClick = onDisconnect,
-                modifier = Modifier.heightIn(min = 48.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = CarPlayColors.Danger),
-            ) {
-                Text("Desconectar", color = Color.White)
-            }
-        }
     }
 }
 
@@ -263,6 +248,7 @@ private fun DisconnectedHomeScreen(
     askWhichDevice: Boolean,
     transportLabel: String,
     generationSummary: String,
+    onReturnToCarPlay: (() -> Unit)?,
     onOpenSettings: () -> Unit,
     onOpenGuide: () -> Unit,
 ) {
@@ -284,7 +270,8 @@ private fun DisconnectedHomeScreen(
 
     val busy = session.state == SessionState.WAITING_AUTH ||
         session.state == SessionState.CONNECTING ||
-        session.state == SessionState.RECONNECTING
+        session.state == SessionState.RECONNECTING ||
+        session.state == SessionState.CONNECTED
     val statusColor = when (session.state) {
         SessionState.CONNECTED -> CarPlayColors.Success
         SessionState.WAITING_AUTH,
@@ -407,6 +394,20 @@ private fun DisconnectedHomeScreen(
         }
 
         // Big primary button (>= 64dp)
+        if (onReturnToCarPlay != null) {
+            Button(
+                onClick = onReturnToCarPlay,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 68.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = CarPlayColors.Primary),
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(
+                    text = "Voltar ao CarPlay",
+                    color = CarPlayColors.OnPrimary,
+                    style = MaterialTheme.typography.titleLarge,
+                )
+            }
+        }
         Button(
             onClick = {
                 if (busy) {
