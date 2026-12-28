@@ -1,6 +1,10 @@
 package com.bydmax.carplay.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
+import androidx.core.content.ContextCompat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -109,6 +113,22 @@ fun CarPlaySettingsScreen(
     var remoteToken by remember { mutableStateOf(current.remoteMfiToken) }
     var mfiFeedback by remember { mutableStateOf<String?>(null) }
     var mfiOk by remember { mutableStateOf<Boolean?>(null) }
+    var builtInPickerTarget by remember { mutableStateOf<String?>(null) } // "p7b" or "pk8"
+    var storagePermGranted by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED,
+        )
+    }
+
+    val hasSystemFilePicker = remember(context) { FilePickerHelper.hasRealDocumentPicker(context) }
+
+    val storagePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        storagePermGranted = granted
+    }
 
     val certPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -121,6 +141,15 @@ fun CarPlaySettingsScreen(
             keyUri = uri.toString()
             mfiFeedback = null
         }
+    }
+
+    val openCertPicker = {
+        if (hasSystemFilePicker) certPicker.launch(arrayOf("*/*"))
+        else builtInPickerTarget = "p7b"
+    }
+    val openKeyPicker = {
+        if (hasSystemFilePicker) keyPicker.launch(arrayOf("*/*"))
+        else builtInPickerTarget = "pk8"
     }
 
     Column(
@@ -273,17 +302,24 @@ fun CarPlaySettingsScreen(
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedButton(
-                            onClick = { certPicker.launch(arrayOf("*/*")) },
+                            onClick = openCertPicker,
                             modifier = Modifier.weight(1f).heightIn(min = 50.dp),
                         ) {
                             Text(if (certUri.isBlank()) "Selecionar .p7b" else "Trocar .p7b")
                         }
                         OutlinedButton(
-                            onClick = { keyPicker.launch(arrayOf("*/*")) },
+                            onClick = openKeyPicker,
                             modifier = Modifier.weight(1f).heightIn(min = 50.dp),
                         ) {
                             Text(if (keyUri.isBlank()) "Selecionar .pk8" else "Trocar .pk8")
                         }
+                    }
+                    if (certUri.isNotBlank() || keyUri.isNotBlank()) {
+                        Text(
+                            text = "Cert: ${if (certUri.isBlank()) "—" else FilePickerHelper.displayNameFromUri(certUri)}\n" +
+                                "Chave: ${if (keyUri.isBlank()) "—" else FilePickerHelper.displayNameFromUri(keyUri)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
                     }
                 }
 
@@ -391,6 +427,24 @@ fun CarPlaySettingsScreen(
             Text("Salvar e continuar", style = MaterialTheme.typography.titleMedium)
         }
         Spacer(Modifier.height(8.dp))
+    }
+
+    val target = builtInPickerTarget
+    if (target != null) {
+        LocalFilePickerDialog(
+            title = if (target == "p7b") "Selecionar certificado (.p7b)" else "Selecionar chave (.pk8)",
+            requiredExtension = target,
+            permissionMissing = !storagePermGranted,
+            onRequestPermission = {
+                storagePermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+            },
+            onFileSelected = { uri ->
+                if (target == "p7b") certUri = uri.toString() else keyUri = uri.toString()
+                mfiFeedback = null
+                builtInPickerTarget = null
+            },
+            onDismiss = { builtInPickerTarget = null },
+        )
     }
 }
 
