@@ -63,6 +63,33 @@ data class HealthWarning(
     val timestampMs: Long = System.currentTimeMillis(),
 )
 
+/** Physical screen width mode for icon scaling on central display. */
+enum class PhysicalWidthMode(val key: String, val label: String) {
+    AUTO("auto", "Automático (por tela)"),
+    LARGE("large", "Grande"),
+    BALANCED("balanced", "Equilibrado"),
+    COMPACT("compact", "Compacto"),
+    CUSTOM("custom", "Personalizado");
+
+    companion object {
+        fun fromKey(key: String?): PhysicalWidthMode =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) || it.name.equals(key, ignoreCase = true) }
+                ?: AUTO
+    }
+}
+
+/** Position of the CarPlay dock edge. */
+enum class DockPosition(val key: String, val label: String) {
+    LEFT("left", "Esquerda"),
+    RIGHT("right", "Direita");
+
+    companion object {
+        fun fromKey(key: String?): DockPosition =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) || it.name.equals(key, ignoreCase = true) }
+                ?: LEFT
+    }
+}
+
 data class SessionSnapshot(
     val state: SessionState = SessionState.IDLE,
     val transport: TransportMode = TransportMode.AUTO,
@@ -72,7 +99,17 @@ data class SessionSnapshot(
     val statusDetail: String = "Desconectado",
     val errorMessage: String? = null,
     val updatedAtMs: Long = System.currentTimeMillis(),
-)
+    val pendingReconnectChanges: Boolean = false,
+    val pendingReconnectFields: List<String> = emptyList(),
+    val clusterSurfaceAttached: Boolean = false,
+    val clusterStreamActive: Boolean = false,
+) {
+    val isSessionActive: Boolean
+        get() = state == SessionState.CONNECTED ||
+            state == SessionState.CONNECTING ||
+            state == SessionState.RECONNECTING ||
+            state == SessionState.WAITING_AUTH
+}
 
 data class TurnSnapshot(
     val active: Boolean = false,
@@ -153,8 +190,9 @@ enum class ClusterProjectionShape(val key: String, val label: String) {
 /** Immutable snapshot of non-secret runtime settings edited in setup or synced via BYD Max IPC. */
 data class CarPlaySettings(
     val initialSetupCompleted: Boolean = false,
-    val transportMode: TransportMode = TransportMode.USB,
+    val transportMode: TransportMode = TransportMode.CAR_HOTSPOT,
     val autoStart: Boolean = false,
+    val autoConnectOnOpen: Boolean = false,
     val hotspotSsid: String = "",
     val hotspotPassphrase: String = "",
     val hotspotInterface: String = "",
@@ -163,17 +201,48 @@ data class CarPlaySettings(
     val targetBtName: String = "",
     val askWhichDevice: Boolean = false,
     val themeMode: AppThemeMode = AppThemeMode.AUTO,
+    val widthMode: PhysicalWidthMode = PhysicalWidthMode.AUTO,
     val displayScalePercent: Int = 100,
-    val displayFps: Int = 60,
+    val displayFps: Int = 30,
     val displayWidthPhysicalMm: Int = 320,
+    val dockPosition: DockPosition = DockPosition.LEFT,
+    val hideSystemBars: Boolean = true,
+    val blackCornersDp: Int = 0,
     val weakDeviceMode: Boolean = false,
     val audioFocusEnabled: Boolean = true,
-    val mainBufferedAudioEnabled: Boolean = true,
+    val mainBufferedAudioEnabled: Boolean = false,
     val microphoneEnabled: Boolean = true,
     val microphoneOpusEnabled: Boolean = true,
     val suspendCarBluetooth: Boolean = false,
     val clusterProjectionShape: ClusterProjectionShape = ClusterProjectionShape.HALF,
     val selectedClusterRoute: BydClusterRoute = BydClusterRoute.NONE,
     val steeringWheelCallsEnabled: Boolean = true,
+    val steeringWheelSiriEnabled: Boolean = true,
+    val carButtonReturnsToBydMax: Boolean = true,
+    val hevcEnabled: Boolean = false,
+    val lowLatencyDecoderEnabled: Boolean = false,
     val remoteMfiToken: String = "",
 )
+
+/**
+ * Pure JVM policy deciding which preference changes require explicit session renegotiation.
+ * Video/display changes must NEVER auto-drop an active CarPlay session; instead they mark
+ * pending reconnect state until the user explicitly triggers reconnect.
+ */
+object CarPlayReconnectPolicy {
+    fun changedVideoFields(active: CarPlaySettings, updated: CarPlaySettings): List<String> = buildList {
+        if (active.widthMode != updated.widthMode || active.displayWidthPhysicalMm != updated.displayWidthPhysicalMm) {
+            add("display_width_physical_mm")
+        }
+        if (active.displayScalePercent != updated.displayScalePercent) add("display_scale_percent")
+        if (active.displayFps != updated.displayFps) add("display_fps")
+        if (active.hevcEnabled != updated.hevcEnabled) add("hevc_enabled")
+        if (active.lowLatencyDecoderEnabled != updated.lowLatencyDecoderEnabled) add("low_latency_decoder_enabled")
+        if (active.dockPosition != updated.dockPosition) add("dock_position")
+        if (active.blackCornersDp != updated.blackCornersDp) add("black_corners_dp")
+        if (active.weakDeviceMode != updated.weakDeviceMode) add("weak_device_mode")
+    }
+
+    fun requiresReconnect(active: CarPlaySettings, updated: CarPlaySettings): Boolean =
+        changedVideoFields(active, updated).isNotEmpty()
+}

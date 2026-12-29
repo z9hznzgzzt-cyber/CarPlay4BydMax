@@ -8,6 +8,7 @@ import android.os.IBinder
 import android.os.RemoteCallbackList
 import android.os.RemoteException
 import android.util.Log
+import android.view.Surface
 import com.bydmax.carplay.session.CarPlaySessionManager
 import com.bydmax.carplay.session.HealthWarning
 import com.bydmax.carplay.session.NowPlayingSnapshot
@@ -128,6 +129,26 @@ class CarPlayBridgeService : Service() {
         override fun releaseClusterTarget(): Boolean {
             callerVerifier.enforceCallerAuthorized()
             return sessionManager.releaseClusterTarget()
+        }
+
+        override fun hasPendingReconnectChanges(): Boolean {
+            callerVerifier.enforceCallerAuthorized()
+            return sessionManager.hasPendingReconnectChanges()
+        }
+
+        override fun reconnectSession(): Boolean {
+            callerVerifier.enforceCallerAuthorized()
+            return sessionManager.reconnectSession()
+        }
+
+        override fun setClusterSurface(surface: Surface?, widthPx: Int, heightPx: Int, dpi: Int): Boolean {
+            callerVerifier.enforceCallerAuthorized()
+            return sessionManager.setClusterSurface(surface, widthPx, heightPx, dpi)
+        }
+
+        override fun clearClusterSurface(): Boolean {
+            callerVerifier.enforceCallerAuthorized()
+            return sessionManager.clearClusterSurface()
         }
     }
 

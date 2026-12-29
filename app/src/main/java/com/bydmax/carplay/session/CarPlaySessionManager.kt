@@ -31,8 +31,10 @@ import com.shilapi.xcertplay.airplay.AirPlayDeviceInfo
 import com.shilapi.xcertplay.airplay.AirPlayDisplayConfig
 import com.shilapi.xcertplay.airplay.AirPlayIcon
 import com.shilapi.xcertplay.airplay.AirPlayIdentity
+import com.shilapi.xcertplay.airplay.AirPlayInsets
 import com.shilapi.xcertplay.airplay.AirPlaySession
 import com.shilapi.xcertplay.airplay.AirPlaySessionListener
+import com.shilapi.xcertplay.airplay.CarPlayClusterDisplay
 import com.shilapi.xcertplay.airplay.CarPlayMediaEngine
 import com.shilapi.xcertplay.airplay.PairingStore
 import com.shilapi.xcertplay.hud.BydNavigationOutputs
@@ -104,8 +106,13 @@ class CarPlaySessionManager private constructor(context: Context) {
     @Volatile private var mediaSink: AndroidMediaSink? = null
     @Volatile private var mediaEngine: CarPlayMediaEngine? = null
     @Volatile private var activeSurface: Surface? = null
+    @Volatile private var clusterSurface: Surface? = null
     @Volatile private var mainSurfaceWidth: Int = 1280
     @Volatile private var mainSurfaceHeight: Int = 720
+    @Volatile private var clusterSurfaceWidth: Int = 1280
+    @Volatile private var clusterSurfaceHeight: Int = 480
+    @Volatile private var clusterStreamFromPhoneActive: Boolean = false
+    @Volatile private var activeSessionSettings: CarPlaySettings? = null
     private val surfaceAttachments = AtomicLong(0L)
     @Volatile private var transientRemoteToken: String = ""
 
@@ -146,9 +153,116 @@ class CarPlaySessionManager private constructor(context: Context) {
         transientRemoteToken = normalized.remoteMfiToken
         _settings.value = normalized
         CarPlaySettingsStore.save(appContext, normalized)
-        if (_session.value.state == SessionState.IDLE) {
-            _session.update { it.copy(transport = normalized.transportMode, updatedAtMs = System.currentTimeMillis()) }
+        val currentSession = _session.value
+        val activeBase = activeSessionSettings
+        if (currentSession.isSessionActive && activeBase != null) {
+            // Never auto-disconnect on video/display preference updates; mark pending reconnect instead.
+            val changed = CarPlayReconnectPolicy.changedVideoFields(activeBase, normalized)
+            _session.update {
+                it.copy(
+                    pendingReconnectChanges = changed.isNotEmpty(),
+                    pendingReconnectFields = changed,
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+            }
+        } else if (currentSession.state == SessionState.IDLE) {
+            _session.update {
+                it.copy(
+                    transport = normalized.transportMode,
+                    pendingReconnectChanges = false,
+                    pendingReconnectFields = emptyList(),
+                    updatedAtMs = System.currentTimeMillis(),
+                )
+            }
         }
+    }
+
+    /** Returns true when video/display settings changed during an active session and await user reconnect. */
+    fun hasPendingReconnectChanges(): Boolean = _session.value.pendingReconnectChanges
+
+    /** Explicitly closes any active CarPlay session and reconnects applying pending video/display config. */
+    fun reconnectSession(): Boolean {
+        val transport = _settings.value.transportMode
+        _session.update {
+            it.copy(
+                pendingReconnectChanges = false,
+                pendingReconnectFields = emptyList(),
+                statusDetail = "Reconectando com novos ajustes...",
+                errorMessage = null,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        }
+        return connect(transport)
+    }
+
+    /**
+     * Attaches a `Surface` supplied by BYD Max (`backgroundLayer`) for clean CarPlay cluster
+     * video/map rendering, keeping DiPlay's standalone experimental cluster projection disabled.
+     */
+    fun setClusterSurface(surface: Surface?, widthPx: Int, heightPx: Int, dpi: Int): Boolean {
+        val previous = clusterSurface
+        if (surface == null) {
+            return clearClusterSurface()
+        }
+        clusterSurface = surface
+        if (widthPx > 0) clusterSurfaceWidth = widthPx
+        if (heightPx > 0) clusterSurfaceHeight = heightPx
+        val existingTarget = _clusterTarget.value
+        _clusterTarget.value = (existingTarget ?: ClusterTargetSpec()).copy(
+            displayId = existingTarget?.displayId ?: -1,
+            widthPx = clusterSurfaceWidth,
+            heightPx = clusterSurfaceHeight,
+            fullScreenRccActive = true,
+            requestedRoute = BydClusterRoute.NONE,
+        )
+        val sink = mediaSink
+        if (sink != null) {
+            if (previous != null && previous !== surface) {
+                sink.clearSurface(CLUSTER_SCREEN_TYPE, previous)
+            }
+            sink.setSurface(CLUSTER_SCREEN_TYPE, surface)
+            sink.refreshPicture(CLUSTER_SCREEN_TYPE)
+        }
+        val isConnected = _session.value.state == SessionState.CONNECTED
+        if (isConnected) {
+            BydNavigationOutputs.setClusterMapShown(shown = true, mirrored = false)
+        }
+        _session.update {
+            val connectedNow = it.state == SessionState.CONNECTED
+            it.copy(
+                clusterSurfaceAttached = true,
+                clusterStreamActive = clusterStreamFromPhoneActive && connectedNow,
+                clusterActive = connectedNow,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        }
+        Log.i(
+            TAG,
+            "Cluster surface attached ${clusterSurfaceWidth}x${clusterSurfaceHeight} dpi=$dpi " +
+                "sinkReady=${sink != null} phoneStream=$clusterStreamFromPhoneActive",
+        )
+        return true
+    }
+
+    /** Detaches the BYD Max cluster `backgroundLayer` Surface without disrupting the main session. */
+    fun clearClusterSurface(): Boolean {
+        val previous = clusterSurface
+        clusterSurface = null
+        if (previous != null) {
+            mediaSink?.clearSurface(CLUSTER_SCREEN_TYPE, previous)
+            mediaSink?.setMirrorSurface(MAIN_SCREEN_TYPE, CLUSTER_MIRROR_KEY, null)
+        }
+        BydNavigationOutputs.setClusterMapShown(shown = false, mirrored = false)
+        _session.update {
+            it.copy(
+                clusterSurfaceAttached = false,
+                clusterStreamActive = false,
+                clusterActive = false,
+                updatedAtMs = System.currentTimeMillis(),
+            )
+        }
+        Log.i(TAG, "Cluster surface detached")
+        return true
     }
 
     /** Saves initial setup settings and marks first-run onboarding as completed. */
@@ -233,11 +347,15 @@ class CarPlaySessionManager private constructor(context: Context) {
 
     /** Cleanly disconnects the active CarPlay session without tearing down user settings. */
     fun disconnect(): Boolean {
+        activeSessionSettings = null
         _session.update {
             it.copy(
                 state = SessionState.IDLE,
                 mainDisplayActive = false,
                 clusterActive = false,
+                clusterStreamActive = false,
+                pendingReconnectChanges = false,
+                pendingReconnectFields = emptyList(),
                 statusDetail = "Desconectado",
                 errorMessage = null,
                 updatedAtMs = System.currentTimeMillis(),
@@ -277,22 +395,30 @@ class CarPlaySessionManager private constructor(context: Context) {
     /** Applies a cluster target request after enforcing [BydGenerationProfile] route isolation. */
     fun setClusterTarget(target: ClusterTargetSpec): Boolean {
         val route = target.requestedRoute ?: _settings.value.selectedClusterRoute
-        if (!profile.isRouteAllowed(route)) {
+        if (route != BydClusterRoute.NONE && !profile.isRouteAllowed(route)) {
             addWarning(
                 HealthWarningCode.CLUSTER_UNAVAILABLE,
                 "Rota de cluster $route bloqueada em ${profile.generation}",
             )
             return false
         }
-        if (route == BydClusterRoute.NONE || (target.widthPx < 0 || target.heightPx < 0)) {
+        if (target.widthPx <= 0 || target.heightPx <= 0) {
             return releaseClusterTarget()
         }
         clearWarning(HealthWarningCode.CLUSTER_UNAVAILABLE)
+        clusterSurfaceWidth = target.widthPx
+        clusterSurfaceHeight = target.heightPx
         _clusterTarget.value = target.copy(requestedRoute = route)
+        val hasSurfaceOrRoute = clusterSurface != null || route != BydClusterRoute.NONE
         _session.update {
-            it.copy(clusterActive = true, updatedAtMs = System.currentTimeMillis())
+            val connectedNow = it.state == SessionState.CONNECTED
+            it.copy(
+                clusterActive = hasSurfaceOrRoute && connectedNow,
+                clusterStreamActive = clusterStreamFromPhoneActive && clusterSurface != null && connectedNow,
+                updatedAtMs = System.currentTimeMillis(),
+            )
         }
-        if (route == BydClusterRoute.DILINK3_AUTOCONTAINER && target.displayId >= 0) {
+        if (hasSurfaceOrRoute && _session.value.state == SessionState.CONNECTED) {
             BydNavigationOutputs.setClusterMapShown(shown = true, mirrored = false)
         }
         return true
@@ -333,6 +459,7 @@ class CarPlaySessionManager private constructor(context: Context) {
 
             val runtimeConfig = buildRuntimeConfig(transportMode, mfiConfig)
             val currentSettings = _settings.value
+            activeSessionSettings = currentSettings
             val airPlayConfig = buildAirPlayConfig(currentSettings)
             val sink = AndroidMediaSink(
                 surface = activeSurface,
@@ -341,6 +468,7 @@ class CarPlaySessionManager private constructor(context: Context) {
                 audioFocusEnabled = currentSettings.audioFocusEnabled,
                 context = appContext,
                 mainVideoFrameRate = currentSettings.displayFps,
+                vendorLowLatencyDecoder = currentSettings.lowLatencyDecoderEnabled,
                 onScreenStreamActiveChanged = { type, active ->
                     if (type == MAIN_SCREEN_TYPE) {
                         Log.i(TAG, "Main screen stream active=$active")
@@ -350,9 +478,30 @@ class CarPlaySessionManager private constructor(context: Context) {
                                 updatedAtMs = System.currentTimeMillis(),
                             )
                         }
+                    } else if (type == CLUSTER_SCREEN_TYPE) {
+                        clusterStreamFromPhoneActive = active
+                        Log.i(TAG, "Cluster screen stream active=$active surfaceAttached=${clusterSurface != null}")
+                        if (active) {
+                            clusterSurface?.let { cSurface ->
+                                mediaSink?.setSurface(CLUSTER_SCREEN_TYPE, cSurface)
+                                mediaSink?.refreshPicture(CLUSTER_SCREEN_TYPE)
+                            }
+                        }
+                        _session.update {
+                            val attached = clusterSurface != null
+                            it.copy(
+                                clusterSurfaceAttached = attached,
+                                clusterStreamActive = active && attached,
+                                clusterActive = (active && attached) || (attached && it.state == SessionState.CONNECTED),
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                        }
                     }
                 },
             )
+            clusterSurface?.let { cSurface ->
+                sink.setSurface(CLUSTER_SCREEN_TYPE, cSurface)
+            }
             val engine = CarPlayMediaEngine(
                 sink = sink,
                 microphoneEnabled = currentSettings.microphoneEnabled,
@@ -411,6 +560,7 @@ class CarPlaySessionManager private constructor(context: Context) {
     }
 
     private fun closeControllerUnsafe() {
+        clusterStreamFromPhoneActive = false
         val current = controller
         controller = null
         if (current != null) {
@@ -545,11 +695,19 @@ class CarPlaySessionManager private constructor(context: Context) {
 
         override fun onSessionActive(session: AirPlaySession) {
             BydNavigationOutputs.carPlaySessionStarted()
+            val cSurface = clusterSurface
+            if (cSurface != null) {
+                mediaSink?.setSurface(CLUSTER_SCREEN_TYPE, cSurface)
+                mediaSink?.refreshPicture(CLUSTER_SCREEN_TYPE)
+                BydNavigationOutputs.setClusterMapShown(shown = true, mirrored = false)
+            }
             _session.update {
                 it.copy(
                     state = SessionState.CONNECTED,
                     mainDisplayActive = activeSurface != null,
-                    clusterActive = _clusterTarget.value != null,
+                    clusterActive = cSurface != null || _clusterTarget.value != null,
+                    clusterSurfaceAttached = cSurface != null,
+                    clusterStreamActive = clusterStreamFromPhoneActive && cSurface != null,
                     statusDetail = "CarPlay ativo",
                     errorMessage = null,
                     updatedAtMs = System.currentTimeMillis(),
@@ -558,10 +716,13 @@ class CarPlaySessionManager private constructor(context: Context) {
         }
 
         override fun onSessionEnded(session: AirPlaySession) {
+            clusterStreamFromPhoneActive = false
             _session.update {
                 it.copy(
                     state = SessionState.RECONNECTING,
                     mainDisplayActive = false,
+                    clusterStreamActive = false,
+                    clusterActive = false,
                     statusDetail = "Reconectando...",
                     updatedAtMs = System.currentTimeMillis(),
                 )
@@ -578,6 +739,15 @@ class CarPlaySessionManager private constructor(context: Context) {
         override fun onHostUiRequested(session: AirPlaySession) {
             Log.i(TAG, "CarPlay requested host UI (BYD OEM icon tapped)")
             _hostUiRequestCount.update { it + 1L }
+            if (_settings.value.carButtonReturnsToBydMax) {
+                runCatching {
+                    val launchBydMax = appContext.packageManager.getLaunchIntentForPackage(BYD_MAX_PACKAGE)
+                        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    if (launchBydMax != null) {
+                        appContext.startActivity(launchBydMax)
+                    }
+                }
+            }
         }
 
         override fun onTransportError(message: String) {
@@ -681,16 +851,18 @@ class CarPlaySessionManager private constructor(context: Context) {
         }
         val scaledWidth = (mainSurfaceWidth * scale / 100).coerceAtLeast(640)
         val scaledHeight = (mainSurfaceHeight * scale / 100).coerceAtLeast(360)
+        // Sempre anuncia o display secundário (stream 111) em escala 100% (resolução nativa 1:1,
+        // sem blur por upscaling) para que o mapa do cluster fique nítido desde a primeira conexão.
         val target = _clusterTarget.value
-        val clusterDisplay = if (target != null && target.widthPx > 0 && target.heightPx > 0) {
-            AirPlayDisplayConfig(
-                widthPixels = target.widthPx,
-                heightPixels = target.heightPx,
-                fps = 30,
-            )
-        } else {
-            null
-        }
+        val cWidth = (target?.widthPx ?: 0).takeIf { it > 0 } ?: clusterSurfaceWidth.coerceAtLeast(1280)
+        val cHeight = (target?.heightPx ?: 0).takeIf { it > 0 } ?: clusterSurfaceHeight.coerceAtLeast(480)
+        val clusterDisplay = CarPlayClusterDisplay.config(
+            widthPixels = cWidth,
+            heightPixels = cHeight,
+            scalePercent = 100,
+            content = CarPlayClusterDisplay.Content.MAP,
+            baseSafeArea = computeClusterSafeAreaPercent(target, cWidth, cHeight),
+        )
         return AirPlayConfig(
             deviceName = "CarPlay4BydMax",
             deviceId = identity.pairingId,
@@ -703,6 +875,8 @@ class CarPlaySessionManager private constructor(context: Context) {
                 fps = current.displayFps,
             ),
             cluster = clusterDisplay,
+            rightHandDrive = current.dockPosition == DockPosition.RIGHT,
+            hevc = current.hevcEnabled,
             manufacturer = "BYDMax",
             model = "CarPlay4BydMax",
             oemLabel = "BYD",
@@ -825,6 +999,9 @@ class CarPlaySessionManager private constructor(context: Context) {
     companion object {
         private const val TAG = "CarPlay4BydMax"
         private const val MAIN_SCREEN_TYPE = 110
+        private const val CLUSTER_SCREEN_TYPE = 111
+        private const val CLUSTER_MIRROR_KEY = "bydmax_cluster_bg"
+        private const val BYD_MAX_PACKAGE = "com.bydmax.app"
         private const val IDENTITY_PREFS = "bydmax_airplay_identity"
 
         @Volatile private var instance: CarPlaySessionManager? = null
@@ -833,5 +1010,29 @@ class CarPlaySessionManager private constructor(context: Context) {
             instance ?: synchronized(this) {
                 instance ?: CarPlaySessionManager(context).also { instance = it }
             }
+
+        /**
+         * Converts pixel safe-area insets sent by BYD Max (`setClusterTarget`) into exact CarPlay
+         * percentage insets so Apple Maps keeps the car marker and vital map info outside HUD balloons.
+         */
+        internal fun computeClusterSafeAreaPercent(
+            target: ClusterTargetSpec?,
+            widthPx: Int,
+            heightPx: Int,
+        ): AirPlayInsets {
+            if (target == null || widthPx <= 0 || heightPx <= 0) {
+                return CarPlayClusterDisplay.SAFE_AREA_PERCENT
+            }
+            val hasCustomInsets = target.safeLeftPx > 0 || target.safeTopPx > 0 ||
+                target.safeRightPx > 0 || target.safeBottomPx > 0
+            if (!hasCustomInsets) {
+                return CarPlayClusterDisplay.SAFE_AREA_PERCENT
+            }
+            val left = ((target.safeLeftPx * 100) / widthPx).coerceIn(0, 48)
+            val right = ((target.safeRightPx * 100) / widthPx).coerceIn(0, (75 - left).coerceAtLeast(0))
+            val top = ((target.safeTopPx * 100) / heightPx).coerceIn(0, 45)
+            val bottom = ((target.safeBottomPx * 100) / heightPx).coerceIn(0, (70 - top).coerceAtLeast(0))
+            return AirPlayInsets(top = top, bottom = bottom, left = left, right = right)
+        }
     }
 }

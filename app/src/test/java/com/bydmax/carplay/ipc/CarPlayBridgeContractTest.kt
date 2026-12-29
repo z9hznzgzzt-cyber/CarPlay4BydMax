@@ -4,12 +4,15 @@ import com.bydmax.carplay.byd.BydClusterRoute
 import com.bydmax.carplay.byd.BydGeneration
 import com.bydmax.carplay.byd.BydGenerationProfile
 import com.bydmax.carplay.session.AppThemeMode
+import com.bydmax.carplay.session.CarPlayReconnectPolicy
 import com.bydmax.carplay.session.CarPlaySettings
 import com.bydmax.carplay.session.ClusterProjectionShape
 import com.bydmax.carplay.session.ClusterTargetSpec
+import com.bydmax.carplay.session.DockPosition
 import com.bydmax.carplay.session.HealthWarning
 import com.bydmax.carplay.session.HealthWarningCode
 import com.bydmax.carplay.session.NowPlayingSnapshot
+import com.bydmax.carplay.session.PhysicalWidthMode
 import com.bydmax.carplay.session.SessionSnapshot
 import com.bydmax.carplay.session.SessionState
 import com.bydmax.carplay.session.TransportMode
@@ -198,5 +201,89 @@ class CarPlayBridgeContractTest {
             assertTrue(parsed.askWhichDevice)
             assertEquals("192.168.1.42", parsed.sameLanHost)
         }
+    }
+
+    @Test
+    fun roundTrips079ExtendedConfigAndSafeReconnectPolicy() {
+        val base = CarPlaySettings(
+            transportMode = TransportMode.CAR_HOTSPOT,
+            autoStart = false,
+            autoConnectOnOpen = true,
+            themeMode = AppThemeMode.AUTO,
+            widthMode = PhysicalWidthMode.BALANCED,
+            displayWidthPhysicalMm = 320,
+            displayScalePercent = 100,
+            displayFps = 30,
+            dockPosition = DockPosition.LEFT,
+            hideSystemBars = true,
+            blackCornersDp = 0,
+            mainBufferedAudioEnabled = false,
+            steeringWheelCallsEnabled = true,
+            steeringWheelSiriEnabled = true,
+            carButtonReturnsToBydMax = true,
+            hevcEnabled = false,
+            lowLatencyDecoderEnabled = false,
+        )
+        val roundTripped = BridgeContractV1.parseConfig(BridgeContractV1.configToMap(base))
+        assertEquals(base, roundTripped)
+
+        // Video/display edits must mark pending reconnect instead of auto-dropping session
+        val widthChanged = base.copy(widthMode = PhysicalWidthMode.CUSTOM, displayWidthPhysicalMm = 340)
+        assertTrue(CarPlayReconnectPolicy.requiresReconnect(base, widthChanged))
+        assertTrue("display_width_physical_mm" in CarPlayReconnectPolicy.changedVideoFields(base, widthChanged))
+
+        val codecChanged = base.copy(displayFps = 60, hevcEnabled = true, lowLatencyDecoderEnabled = true)
+        val codecFields = CarPlayReconnectPolicy.changedVideoFields(base, codecChanged)
+        assertTrue("display_fps" in codecFields)
+        assertTrue("hevc_enabled" in codecFields)
+        assertTrue("low_latency_decoder_enabled" in codecFields)
+
+        // Non-video settings must NOT require reconnect
+        val nonVideo = base.copy(
+            themeMode = AppThemeMode.DARK,
+            autoStart = true,
+            autoConnectOnOpen = false,
+            steeringWheelSiriEnabled = false,
+        )
+        assertFalse(CarPlayReconnectPolicy.requiresReconnect(base, nonVideo))
+
+        // Session snapshot carries pending reconnect and cluster surface state
+        val sessionMap = BridgeContractV1.sessionToMap(
+            SessionSnapshot(
+                state = SessionState.CONNECTED,
+                pendingReconnectChanges = true,
+                pendingReconnectFields = listOf("display_width_physical_mm"),
+                clusterSurfaceAttached = true,
+                clusterStreamActive = true,
+            ),
+        )
+        assertEquals(true, sessionMap[BridgeContractV1.KEY_PENDING_RECONNECT])
+        assertEquals(listOf("display_width_physical_mm"), sessionMap[BridgeContractV1.KEY_PENDING_RECONNECT_FIELDS])
+        assertEquals(true, sessionMap[BridgeContractV1.KEY_CLUSTER_SURFACE_ATTACHED])
+        assertEquals(true, sessionMap[BridgeContractV1.KEY_CLUSTER_STREAM_ACTIVE])
+
+        val caps = BridgeContractV1.capabilitiesToMap(
+            BydGenerationProfile.forGeneration(BydGeneration.DILINK_3, sdkInt = 29),
+        )
+        assertEquals(true, caps[BridgeContractV1.KEY_SUPPORTS_CLUSTER_SURFACE])
+        assertEquals(true, caps[BridgeContractV1.KEY_SUPPORTS_SAFE_RECONNECT])
+
+        // Safe area pixel insets sent by BYD Max map to exact CarPlay percentage insets
+        val hybridSafe = com.bydmax.carplay.session.CarPlaySessionManager.computeClusterSafeAreaPercent(
+            target = ClusterTargetSpec(
+                widthPx = 1280,
+                heightPx = 480,
+                safeLeftPx = 460,
+                safeTopPx = 115,
+                safeRightPx = 51,
+                safeBottomPx = 28,
+            ),
+            widthPx = 1280,
+            heightPx = 480,
+        )
+        assertEquals(35, hybridSafe.left)
+        assertEquals(23, hybridSafe.top)
+        assertEquals(3, hybridSafe.right)
+        assertEquals(5, hybridSafe.bottom)
     }
 }

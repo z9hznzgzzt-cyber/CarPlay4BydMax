@@ -7,8 +7,10 @@ import com.bydmax.carplay.session.AppThemeMode
 import com.bydmax.carplay.session.CarPlaySettings
 import com.bydmax.carplay.session.ClusterProjectionShape
 import com.bydmax.carplay.session.ClusterTargetSpec
+import com.bydmax.carplay.session.DockPosition
 import com.bydmax.carplay.session.HealthWarning
 import com.bydmax.carplay.session.NowPlayingSnapshot
+import com.bydmax.carplay.session.PhysicalWidthMode
 import com.bydmax.carplay.session.SessionSnapshot
 import com.bydmax.carplay.session.TransportMode
 import com.bydmax.carplay.session.TurnSnapshot
@@ -35,6 +37,8 @@ object BridgeContractV1 {
     const val KEY_ALLOWED_ROUTES = "allowed_routes"
     const val KEY_CAPABILITIES = "capabilities"
     const val KEY_SUPPORTS_CLUSTER_TARGET = "supports_cluster_target"
+    const val KEY_SUPPORTS_CLUSTER_SURFACE = "supports_cluster_surface"
+    const val KEY_SUPPORTS_SAFE_RECONNECT = "supports_safe_reconnect"
     const val KEY_SUPPORTS_SAFE_INSETS = "supports_safe_insets"
     const val KEY_AUTOCONTAINER_MIN_DELAY_MS = "autocontainer_min_delay_ms"
 
@@ -46,6 +50,10 @@ object BridgeContractV1 {
     const val KEY_PHONE_NAME = "phone_name"
     const val KEY_MAIN_DISPLAY_ACTIVE = "main_display_active"
     const val KEY_CLUSTER_ACTIVE = "cluster_active"
+    const val KEY_CLUSTER_SURFACE_ATTACHED = "cluster_surface_attached"
+    const val KEY_CLUSTER_STREAM_ACTIVE = "cluster_stream_active"
+    const val KEY_PENDING_RECONNECT = "pending_reconnect_changes"
+    const val KEY_PENDING_RECONNECT_FIELDS = "pending_reconnect_fields"
     const val KEY_STATUS_DETAIL = "status_detail"
     const val KEY_ERROR_MESSAGE = "error_message"
     const val KEY_UPDATED_AT_MS = "updated_at_ms"
@@ -99,9 +107,14 @@ object BridgeContractV1 {
     const val KEY_CFG_ASK_WHICH_DEVICE = "ask_which_device"
     const val KEY_CFG_THEME_MODE = "theme_mode"
     const val KEY_CFG_AUTO_START = "auto_start"
+    const val KEY_CFG_AUTO_CONNECT_ON_OPEN = "auto_connect_on_open"
+    const val KEY_CFG_WIDTH_MODE = "width_mode"
     const val KEY_CFG_DISPLAY_SCALE = "display_scale_percent"
     const val KEY_CFG_DISPLAY_FPS = "display_fps"
     const val KEY_CFG_WIDTH_MM = "display_width_physical_mm"
+    const val KEY_CFG_DOCK_POSITION = "dock_position"
+    const val KEY_CFG_HIDE_SYSTEM_BARS = "hide_system_bars"
+    const val KEY_CFG_BLACK_CORNERS_DP = "black_corners_dp"
     const val KEY_CFG_WEAK_DEVICE = "weak_device_mode"
     const val KEY_CFG_AUDIO_FOCUS = "audio_focus_enabled"
     const val KEY_CFG_BUFFERED_AUDIO = "buffered_audio_enabled"
@@ -111,6 +124,10 @@ object BridgeContractV1 {
     const val KEY_CFG_CLUSTER_SHAPE = "cluster_projection_shape"
     const val KEY_CFG_CLUSTER_ROUTE = "selected_cluster_route"
     const val KEY_CFG_WHEEL_CALLS = "steering_wheel_calls_enabled"
+    const val KEY_CFG_WHEEL_SIRI = "steering_wheel_siri_enabled"
+    const val KEY_CFG_CAR_BUTTON_BYDMAX = "car_button_returns_to_bydmax"
+    const val KEY_CFG_HEVC_ENABLED = "hevc_enabled"
+    const val KEY_CFG_LOW_LATENCY_DECODER = "low_latency_decoder_enabled"
 
     /** Drops/bounds artwork exceeding [MAX_ARTWORK_BYTES] to protect Binder transaction buffer. */
     fun sanitizeArtwork(bytes: ByteArray?): Pair<ByteArray?, Boolean> {
@@ -130,6 +147,8 @@ object BridgeContractV1 {
         KEY_ALLOWED_ROUTES to profile.allowedRoutes.map { it.name },
         KEY_CAPABILITIES to profile.capabilities.map { it.name },
         KEY_SUPPORTS_CLUSTER_TARGET to profile.allowedRoutes.any { it != BydClusterRoute.NONE },
+        KEY_SUPPORTS_CLUSTER_SURFACE to true,
+        KEY_SUPPORTS_SAFE_RECONNECT to true,
         KEY_SUPPORTS_SAFE_INSETS to true,
         KEY_AUTOCONTAINER_MIN_DELAY_MS to profile.autoContainerMinStepDelayMs,
     )
@@ -142,6 +161,10 @@ object BridgeContractV1 {
         KEY_PHONE_NAME to snapshot.phoneName,
         KEY_MAIN_DISPLAY_ACTIVE to snapshot.mainDisplayActive,
         KEY_CLUSTER_ACTIVE to snapshot.clusterActive,
+        KEY_CLUSTER_SURFACE_ATTACHED to snapshot.clusterSurfaceAttached,
+        KEY_CLUSTER_STREAM_ACTIVE to snapshot.clusterStreamActive,
+        KEY_PENDING_RECONNECT to snapshot.pendingReconnectChanges,
+        KEY_PENDING_RECONNECT_FIELDS to snapshot.pendingReconnectFields,
         KEY_STATUS_DETAIL to snapshot.statusDetail,
         KEY_ERROR_MESSAGE to snapshot.errorMessage,
         KEY_UPDATED_AT_MS to snapshot.updatedAtMs,
@@ -221,9 +244,14 @@ object BridgeContractV1 {
         KEY_CFG_ASK_WHICH_DEVICE to settings.askWhichDevice,
         KEY_CFG_THEME_MODE to settings.themeMode.name,
         KEY_CFG_AUTO_START to settings.autoStart,
+        KEY_CFG_AUTO_CONNECT_ON_OPEN to settings.autoConnectOnOpen,
+        KEY_CFG_WIDTH_MODE to settings.widthMode.name,
         KEY_CFG_DISPLAY_SCALE to settings.displayScalePercent,
         KEY_CFG_DISPLAY_FPS to settings.displayFps,
         KEY_CFG_WIDTH_MM to settings.displayWidthPhysicalMm,
+        KEY_CFG_DOCK_POSITION to settings.dockPosition.name,
+        KEY_CFG_HIDE_SYSTEM_BARS to settings.hideSystemBars,
+        KEY_CFG_BLACK_CORNERS_DP to settings.blackCornersDp,
         KEY_CFG_WEAK_DEVICE to settings.weakDeviceMode,
         KEY_CFG_AUDIO_FOCUS to settings.audioFocusEnabled,
         KEY_CFG_BUFFERED_AUDIO to settings.mainBufferedAudioEnabled,
@@ -233,6 +261,10 @@ object BridgeContractV1 {
         KEY_CFG_CLUSTER_SHAPE to settings.clusterProjectionShape.key,
         KEY_CFG_CLUSTER_ROUTE to settings.selectedClusterRoute.name,
         KEY_CFG_WHEEL_CALLS to settings.steeringWheelCallsEnabled,
+        KEY_CFG_WHEEL_SIRI to settings.steeringWheelSiriEnabled,
+        KEY_CFG_CAR_BUTTON_BYDMAX to settings.carButtonReturnsToBydMax,
+        KEY_CFG_HEVC_ENABLED to settings.hevcEnabled,
+        KEY_CFG_LOW_LATENCY_DECODER to settings.lowLatencyDecoderEnabled,
     )
 
     fun parseConfig(map: Map<String, Any?>, base: CarPlaySettings = CarPlaySettings()): CarPlaySettings {
@@ -246,6 +278,10 @@ object BridgeContractV1 {
         val route = BydClusterRoute.entries.firstOrNull { it.name == routeRaw } ?: base.selectedClusterRoute
         val themeRaw = map[KEY_CFG_THEME_MODE] as? String
         val theme = if (themeRaw != null) AppThemeMode.fromKey(themeRaw) else base.themeMode
+        val widthModeRaw = map[KEY_CFG_WIDTH_MODE] as? String
+        val widthMode = if (widthModeRaw != null) PhysicalWidthMode.fromKey(widthModeRaw) else base.widthMode
+        val dockRaw = map[KEY_CFG_DOCK_POSITION] as? String
+        val dockPosition = if (dockRaw != null) DockPosition.fromKey(dockRaw) else base.dockPosition
         return base.copy(
             initialSetupCompleted = (map[KEY_CFG_INITIAL_SETUP_COMPLETED] as? Boolean) ?: base.initialSetupCompleted,
             transportMode = transport,
@@ -258,12 +294,18 @@ object BridgeContractV1 {
             askWhichDevice = (map[KEY_CFG_ASK_WHICH_DEVICE] as? Boolean) ?: base.askWhichDevice,
             themeMode = theme,
             autoStart = (map[KEY_CFG_AUTO_START] as? Boolean) ?: base.autoStart,
+            autoConnectOnOpen = (map[KEY_CFG_AUTO_CONNECT_ON_OPEN] as? Boolean) ?: base.autoConnectOnOpen,
+            widthMode = widthMode,
             displayScalePercent = ((map[KEY_CFG_DISPLAY_SCALE] as? Number)?.toInt() ?: base.displayScalePercent)
                 .coerceIn(50, 160),
             displayFps = ((map[KEY_CFG_DISPLAY_FPS] as? Number)?.toInt() ?: base.displayFps)
                 .let { if (it <= 30) 30 else 60 },
             displayWidthPhysicalMm = ((map[KEY_CFG_WIDTH_MM] as? Number)?.toInt() ?: base.displayWidthPhysicalMm)
                 .coerceIn(100, 500),
+            dockPosition = dockPosition,
+            hideSystemBars = (map[KEY_CFG_HIDE_SYSTEM_BARS] as? Boolean) ?: base.hideSystemBars,
+            blackCornersDp = ((map[KEY_CFG_BLACK_CORNERS_DP] as? Number)?.toInt() ?: base.blackCornersDp)
+                .coerceIn(0, 32),
             weakDeviceMode = (map[KEY_CFG_WEAK_DEVICE] as? Boolean) ?: base.weakDeviceMode,
             audioFocusEnabled = (map[KEY_CFG_AUDIO_FOCUS] as? Boolean) ?: base.audioFocusEnabled,
             mainBufferedAudioEnabled = (map[KEY_CFG_BUFFERED_AUDIO] as? Boolean) ?: base.mainBufferedAudioEnabled,
@@ -273,6 +315,10 @@ object BridgeContractV1 {
             clusterProjectionShape = shape,
             selectedClusterRoute = route,
             steeringWheelCallsEnabled = (map[KEY_CFG_WHEEL_CALLS] as? Boolean) ?: base.steeringWheelCallsEnabled,
+            steeringWheelSiriEnabled = (map[KEY_CFG_WHEEL_SIRI] as? Boolean) ?: base.steeringWheelSiriEnabled,
+            carButtonReturnsToBydMax = (map[KEY_CFG_CAR_BUTTON_BYDMAX] as? Boolean) ?: base.carButtonReturnsToBydMax,
+            hevcEnabled = (map[KEY_CFG_HEVC_ENABLED] as? Boolean) ?: base.hevcEnabled,
+            lowLatencyDecoderEnabled = (map[KEY_CFG_LOW_LATENCY_DECODER] as? Boolean) ?: base.lowLatencyDecoderEnabled,
         )
     }
 
