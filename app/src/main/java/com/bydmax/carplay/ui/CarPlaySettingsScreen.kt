@@ -34,10 +34,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -53,8 +55,12 @@ import com.bydmax.carplay.mfi.MfiConfig
 import com.bydmax.carplay.mfi.MfiUriStore
 import com.bydmax.carplay.mfi.MfiValidationResult
 import com.bydmax.carplay.session.AppThemeMode
+import com.bydmax.carplay.session.CarHotspotAutoEnabler
 import com.bydmax.carplay.session.CarPlaySessionManager
 import com.bydmax.carplay.session.TransportMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val SetupConnectionModes = listOf(
     TransportMode.CAR_HOTSPOT,
@@ -90,7 +96,21 @@ fun CarPlaySettingsScreen(
     }
     var hotspotSsid by remember { mutableStateOf(current.hotspotSsid) }
     var hotspotPassphrase by remember { mutableStateOf(current.hotspotPassphrase) }
+    var autoEnableHotspot by remember { mutableStateOf(current.autoEnableHotspot) }
+    var adbStatusLabel by remember { mutableStateOf("Verificando…") }
+    var hotspotActionFeedback by remember { mutableStateOf<String?>(null) }
+    var hotspotActionBusy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     var sameLanHost by remember { mutableStateOf(current.sameLanHost) }
+
+    LaunchedEffect(transportMode) {
+        if (transportMode == TransportMode.CAR_HOTSPOT) {
+            val access = withContext(Dispatchers.IO) {
+                CarHotspotAutoEnabler.checkAdbAccess(context, mayAsk = false)
+            }
+            adbStatusLabel = CarHotspotAutoEnabler.formatAdbAccessLabel(access)
+        }
+    }
     var askWhichDevice by remember { mutableStateOf(current.askWhichDevice) }
     var autoConnectOnOpen by remember { mutableStateOf(current.autoConnectOnOpen) }
     var themeMode by remember { mutableStateOf(current.themeMode) }
@@ -167,6 +187,49 @@ fun CarPlaySettingsScreen(
         onHotspotSsidChange = { hotspotSsid = it },
         hotspotPassphrase = hotspotPassphrase,
         onHotspotPassphraseChange = { hotspotPassphrase = it },
+        autoEnableHotspot = autoEnableHotspot,
+        onAutoEnableHotspotChange = { enabled ->
+            autoEnableHotspot = enabled
+            sessionManager.updateSettings(current.copy(autoEnableHotspot = enabled))
+        },
+        adbStatusLabel = adbStatusLabel,
+        hotspotActionFeedback = hotspotActionFeedback,
+        hotspotActionBusy = hotspotActionBusy,
+        onAuthorizeAdb = {
+            if (!hotspotActionBusy) {
+                hotspotActionBusy = true
+                hotspotActionFeedback = "Aguardando aprovação na tela da central..."
+                scope.launch {
+                    val access = withContext(Dispatchers.IO) {
+                        CarHotspotAutoEnabler.checkAdbAccess(context, mayAsk = true)
+                    }
+                    adbStatusLabel = CarHotspotAutoEnabler.formatAdbAccessLabel(access)
+                    hotspotActionFeedback = if (access == com.shilapi.xcertplay.adb.LocalAdb.Access.READY) {
+                        "Acesso local autorizado."
+                    } else {
+                        adbStatusLabel
+                    }
+                    hotspotActionBusy = false
+                }
+            }
+        },
+        onEnableHotspotNow = {
+            if (!hotspotActionBusy) {
+                hotspotActionBusy = true
+                hotspotActionFeedback = "Ativando Ponto de Acesso..."
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        CarHotspotAutoEnabler.ensureEnabledIfNeeded(context)
+                    }
+                    hotspotActionFeedback = result.userMessage
+                    val access = withContext(Dispatchers.IO) {
+                        CarHotspotAutoEnabler.checkAdbAccess(context, mayAsk = false)
+                    }
+                    adbStatusLabel = CarHotspotAutoEnabler.formatAdbAccessLabel(access)
+                    hotspotActionBusy = false
+                }
+            }
+        },
         sameLanHost = sameLanHost,
         onSameLanHostChange = { sameLanHost = it },
         askWhichDevice = askWhichDevice,
@@ -235,6 +298,7 @@ fun CarPlaySettingsScreen(
             }
             val updated = current.copy(
                 transportMode = transportMode,
+                autoEnableHotspot = autoEnableHotspot,
                 hotspotSsid = hotspotSsid.trim(),
                 hotspotPassphrase = hotspotPassphrase,
                 sameLanHost = sameLanHost.trim(),
@@ -277,6 +341,13 @@ internal fun CarPlaySettingsContent(
     onHotspotSsidChange: (String) -> Unit,
     hotspotPassphrase: String,
     onHotspotPassphraseChange: (String) -> Unit,
+    autoEnableHotspot: Boolean = true,
+    onAutoEnableHotspotChange: (Boolean) -> Unit = {},
+    adbStatusLabel: String = "Acesso local pronto",
+    hotspotActionFeedback: String? = null,
+    hotspotActionBusy: Boolean = false,
+    onAuthorizeAdb: () -> Unit = {},
+    onEnableHotspotNow: () -> Unit = {},
     sameLanHost: String,
     onSameLanHostChange: (String) -> Unit,
     askWhichDevice: Boolean,
@@ -368,6 +439,58 @@ internal fun CarPlaySettingsContent(
                                 singleLine = true,
                                 visualTransformation = PasswordVisualTransformation(),
                                 modifier = Modifier.weight(1f),
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(1.dp)
+                                .background(CarPlayColors.Border),
+                        )
+                        OnboardingToggleRow(
+                            title = "Ligar Ponto de Acesso automaticamente",
+                            subtitle = "Ativa o Wi-Fi do carro via acesso local antes de conectar",
+                            checked = autoEnableHotspot,
+                            onCheckedChange = onAutoEnableHotspotChange,
+                        )
+                        Text(
+                            text = "Status: $adbStatusLabel",
+                            color = CarPlayColors.TextSecondary,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            OutlinedButton(
+                                onClick = onAuthorizeAdb,
+                                enabled = !hotspotActionBusy,
+                                modifier = Modifier.weight(1f).height(52.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, CarPlayColors.Border),
+                            ) {
+                                Text(
+                                    text = "Autorizar acesso",
+                                    color = CarPlayColors.TextPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = onEnableHotspotNow,
+                                enabled = !hotspotActionBusy,
+                                modifier = Modifier.weight(1f).height(52.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, CarPlayColors.Primary.copy(alpha = 0.6f)),
+                            ) {
+                                Text(
+                                    text = "Ativar agora",
+                                    color = CarPlayColors.Primary,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                        if (!hotspotActionFeedback.isNullOrBlank()) {
+                            Text(
+                                text = hotspotActionFeedback,
+                                color = CarPlayColors.TextSecondary,
+                                style = MaterialTheme.typography.bodyMedium,
                             )
                         }
                     } else if (transportMode == TransportMode.SAME_LAN) {

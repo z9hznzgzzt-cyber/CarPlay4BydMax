@@ -3,6 +3,7 @@ package com.bydmax.carplay.session
 import android.content.Context
 import com.bydmax.carplay.byd.BydClusterRoute
 import com.shilapi.xcertplay.WeakDeviceProfile
+import com.shilapi.xcertplay.network.CarHotspotSettings
 
 /**
  * Private SharedPreferences persistence for non-secret CarPlay runtime settings.
@@ -14,6 +15,7 @@ object CarPlaySettingsStore {
     private const val KEY_TRANSPORT_MODE = "transport_mode"
     private const val KEY_AUTO_START = "auto_start"
     private const val KEY_AUTO_CONNECT_ON_OPEN = "auto_connect_on_open"
+    private const val KEY_AUTO_ENABLE_HOTSPOT = "auto_enable_hotspot"
     private const val KEY_HOTSPOT_SSID = "hotspot_ssid"
     private const val KEY_HOTSPOT_PASSPHRASE = "hotspot_passphrase"
     private const val KEY_HOTSPOT_INTERFACE = "hotspot_interface"
@@ -65,6 +67,7 @@ object CarPlaySettingsStore {
             transportMode = transport,
             autoStart = p.getBoolean(KEY_AUTO_START, false),
             autoConnectOnOpen = p.getBoolean(KEY_AUTO_CONNECT_ON_OPEN, false),
+            autoEnableHotspot = p.getBoolean(KEY_AUTO_ENABLE_HOTSPOT, true),
             hotspotSsid = p.getString(KEY_HOTSPOT_SSID, "").orEmpty(),
             hotspotPassphrase = p.getString(KEY_HOTSPOT_PASSPHRASE, "").orEmpty(),
             hotspotInterface = p.getString(KEY_HOTSPOT_INTERFACE, "").orEmpty(),
@@ -102,6 +105,7 @@ object CarPlaySettingsStore {
             .putString(KEY_TRANSPORT_MODE, settings.transportMode.name)
             .putBoolean(KEY_AUTO_START, settings.autoStart)
             .putBoolean(KEY_AUTO_CONNECT_ON_OPEN, settings.autoConnectOnOpen)
+            .putBoolean(KEY_AUTO_ENABLE_HOTSPOT, settings.autoEnableHotspot)
             .putString(KEY_HOTSPOT_SSID, settings.hotspotSsid.trim())
             .putString(KEY_HOTSPOT_PASSPHRASE, settings.hotspotPassphrase)
             .putString(KEY_HOTSPOT_INTERFACE, settings.hotspotInterface.trim())
@@ -131,6 +135,8 @@ object CarPlaySettingsStore {
             .putBoolean(KEY_HEVC_ENABLED, settings.hevcEnabled)
             .putBoolean(KEY_LOW_LATENCY_DECODER, settings.lowLatencyDecoderEnabled)
             .apply()
+        // Mantém sincronizado o flag lido por CarPlayController/CarHotspotTethering no módulo :shared.
+        CarHotspotSettings.setEnabled(context, settings.autoEnableHotspot)
     }
 
     private fun prefs(context: Context) =

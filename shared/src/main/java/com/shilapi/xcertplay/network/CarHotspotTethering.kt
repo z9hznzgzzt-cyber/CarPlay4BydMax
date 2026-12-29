@@ -144,7 +144,6 @@ object CarHotspotTethering {
             if (initialState == true) return Result.READY
             val permission = canWrite()
             stopped()?.let { return it }
-            if (!permission) return Result.PERMISSION_REQUIRED
             fun fallback(): Boolean {
                 stopped()?.let { return false }
                 return try { startFallback?.invoke() == true } catch (error: Exception) {
@@ -152,14 +151,21 @@ object CarHotspotTethering {
                     false
                 }
             }
+            val startedWithoutWriteSettings = if (!permission) {
+                if (startFallback == null) return Result.PERMISSION_REQUIRED
+                if (!fallback()) return stopped() ?: Result.PERMISSION_REQUIRED
+                true
+            } else {
+                false
+            }
             val unknown = initialState == null
-            if (unknown) {
+            if (!startedWithoutWriteSettings && unknown) {
                 if (!fallback()) return stopped() ?: Result.UNSUPPORTED
             }
             val response = AtomicInteger(-1)
             try {
                 stopped()?.let { return it }
-                if (!unknown) {
+                if (!startedWithoutWriteSettings && !unknown) {
                     start(object : ResultReceiver(null) {
                         override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
                             response.set(resultCode)

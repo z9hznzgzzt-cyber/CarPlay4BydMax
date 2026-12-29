@@ -8,7 +8,7 @@ import java.util.concurrent.TimeoutException
  * Starts the saved hotspot with a firmware-advertised command or, when [start] gets a [helper], with the platform's own
  * tethering call run by the shell ([CarHotspotStartMain]); never configures a replacement AP.
  */
-internal object CarHotspotAdbFallback {
+object CarHotspotAdbFallback {
     private const val EXIT = "DIPLAY_HOTSPOT_EXIT:"
 
     fun start(deadline: Long, cancelled: () -> Boolean, state: () -> Boolean?,
@@ -110,7 +110,7 @@ internal object CarHotspotAdbFallback {
     }
 
     /** Deadline includes connection, capability reads, writes and AP-state polling. Cancellation aborts I/O. */
-    internal fun bounded(deadline: Long, cancelled: () -> Boolean, abort: () -> Unit, action: () -> Boolean): Boolean {
+    fun bounded(deadline: Long, cancelled: () -> Boolean, abort: () -> Unit, action: () -> Boolean): Boolean {
         if (cancelled() || Thread.currentThread().isInterrupted || System.nanoTime() >= deadline) return false
         val task = FutureTask(action)
         Thread(task, "diplay-hotspot-adb").apply { isDaemon = true; start() }

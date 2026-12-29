@@ -32,6 +32,16 @@ class CarHotspotTetheringTest {
         assertEquals(Result.PERMISSION_REQUIRED, enable(canWrite = false))
     }
 
+    @Test fun missingWriteSettingsFallsBackToAdbWhenProvided() {
+        var on = false
+        val result = CarHotspotTethering.enable(
+            1_000, { false }, { false }, { on },
+            startFallback = { on = true; true },
+            start = { fail("Do not call reflection without WRITE_SETTINGS") },
+        )
+        assertEquals(Result.READY, result)
+    }
+
     @Test fun unreadableStateIsUnsupportedWithoutStartingBlindly() {
         assertEquals(Result.UNSUPPORTED, enable(state = { null }))
     }

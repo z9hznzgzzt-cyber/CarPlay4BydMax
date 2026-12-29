@@ -139,6 +139,7 @@ class CarPlaySessionManager private constructor(context: Context) {
 
     init {
         BydNavigationOutputs.setTurnOverlayListener(turnListener)
+        com.shilapi.xcertplay.network.CarHotspotSettings.setEnabled(appContext, _settings.value.autoEnableHotspot)
         checkPassiveStockConflict()
     }
 
@@ -460,6 +461,51 @@ class CarPlaySessionManager private constructor(context: Context) {
             val runtimeConfig = buildRuntimeConfig(transportMode, mfiConfig)
             val currentSettings = _settings.value
             activeSessionSettings = currentSettings
+
+            if (transportMode == TransportMode.CAR_HOTSPOT && currentSettings.autoEnableHotspot) {
+                _session.update {
+                    it.copy(
+                        state = SessionState.CONNECTING,
+                        statusDetail = "Verificando Ponto de Acesso...",
+                        updatedAtMs = System.currentTimeMillis(),
+                    )
+                }
+                val hotspotResult = CarHotspotAutoEnabler.ensureEnabledIfNeeded(
+                    context = appContext,
+                    isCancelled = { activeSessionSettings !== currentSettings },
+                    log = { Log.i(TAG, it) },
+                )
+                Log.i(TAG, "CarHotspotAutoEnabler result=$hotspotResult")
+                when (hotspotResult) {
+                    CarHotspotAutoEnabler.Result.ALREADY_ON,
+                    CarHotspotAutoEnabler.Result.ENABLED_VIA_ADB,
+                    -> {
+                        clearWarning(HealthWarningCode.WIFI_BUSY)
+                        _session.update {
+                            it.copy(
+                                statusDetail = "Ponto de Acesso pronto. Conectando...",
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                        }
+                    }
+                    CarHotspotAutoEnabler.Result.CANCELLED -> return
+                    CarHotspotAutoEnabler.Result.ADB_NOT_APPROVED,
+                    CarHotspotAutoEnabler.Result.ADB_UNREACHABLE,
+                    CarHotspotAutoEnabler.Result.ADB_UNSUPPORTED,
+                    CarHotspotAutoEnabler.Result.FAILED,
+                    CarHotspotAutoEnabler.Result.TIMED_OUT,
+                    -> {
+                        addWarning(HealthWarningCode.WIFI_BUSY, hotspotResult.userMessage)
+                        _session.update {
+                            it.copy(
+                                statusDetail = hotspotResult.userMessage,
+                                updatedAtMs = System.currentTimeMillis(),
+                            )
+                        }
+                    }
+                }
+            }
+
             val airPlayConfig = buildAirPlayConfig(currentSettings)
             val sink = AndroidMediaSink(
                 surface = activeSurface,

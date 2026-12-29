@@ -193,6 +193,7 @@ data class CarPlaySettings(
     val transportMode: TransportMode = TransportMode.CAR_HOTSPOT,
     val autoStart: Boolean = false,
     val autoConnectOnOpen: Boolean = false,
+    val autoEnableHotspot: Boolean = true,
     val hotspotSsid: String = "",
     val hotspotPassphrase: String = "",
     val hotspotInterface: String = "",
